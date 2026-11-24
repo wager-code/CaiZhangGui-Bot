@@ -1,0 +1,348 @@
+"""Local SQLite ledger shared by the dashboard and desktop connector."""
+
+import json
+import re
+import sqlite3
+from contextlib import contextmanager
+from datetime import date, datetime, timezone
+from pathlib import Path
+
+from engine import (
+    RuleError, dec, fmt, load_catalog, new_ledger_config, refund_round, settle,
+    validate_config, validate_draw, zodiac,
+)
+from tools.recognize import recognize
+
+ROOT = Path(__file__).resolve().parents[1]
+REGIONS = {"Macau": "新澳", "OldMacau": "老澳", "HK": "香港"}
+DEFAULT_DB = ROOT / "local" / "sixcount.sqlite3"
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS chat (
+    id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE, kind TEXT NOT NULL,
+    region TEXT NOT NULL, enabled INTEGER NOT NULL, wechat_id TEXT UNIQUE,
+    reply INTEGER NOT NULL, operator_id TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS period (
+    id INTEGER PRIMARY KEY, region TEXT NOT NULL, issue TEXT NOT NULL,
+    draw_date TEXT, open INTEGER NOT NULL, UNIQUE (region, issue)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS one_open_period ON period (region) WHERE open = 1;
+CREATE TABLE IF NOT EXISTS period_opening (
+    period_id INTEGER PRIMARY KEY REFERENCES period(id), opened_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS message (
+    id INTEGER PRIMARY KEY, chat_id INTEGER NOT NULL REFERENCES chat(id),
+    source_id TEXT NOT NULL, sender TEXT NOT NULL, sender_key TEXT NOT NULL, body TEXT NOT NULL,
+    corrected TEXT, received_at TEXT NOT NULL, status TEXT NOT NULL,
+    reason TEXT, receipt TEXT, default_region TEXT NOT NULL, period_context TEXT NOT NULL, UNIQUE (chat_id, source_id)
+);
+CREATE TABLE IF NOT EXISTS entry (
+    id INTEGER PRIMARY KEY, message_id INTEGER NOT NULL REFERENCES message(id),
+    period_id INTEGER NOT NULL REFERENCES period(id), amount TEXT NOT NULL,
+    items TEXT NOT NULL, config TEXT NOT NULL, UNIQUE (message_id, period_id)
+);
+CREATE TABLE IF NOT EXISTS draw (
+    period_id INTEGER PRIMARY KEY REFERENCES period(id), numbers TEXT NOT NULL,
+    draw_date TEXT NOT NULL, source TEXT NOT NULL, recorded_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS settings (id INTEGER PRIMARY KEY CHECK (id = 1), config TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS command_receipt (
+    chat_id INTEGER NOT NULL REFERENCES chat(id), source_id TEXT NOT NULL, PRIMARY KEY (chat_id, source_id)
+);
+"""
+
+
+def now():
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def dumps(value):
+    return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+
+
+def label(value, field, limit=120, optional=False):
+    if not isinstance(value, str) or len(value.strip()) > limit:
+        raise RuleError(f"{field}格式无效（最多 {limit} 字）")
+    value = value.strip()
+    if not value and not optional:
+        raise RuleError(f"请填写{field}")
+    return value
+
+
+def region_key(value):
+    if not isinstance(value, str) or value not in REGIONS:
+        raise RuleError("请选择有效地区")
+    return value
+
+
+def issue_key(value):
+    value = label(value, "期号", 48)
+    if not re.fullmatch(r"[\w./-]+", value):
+        raise RuleError("期号只能包含字母、数字、点、下划线、斜杠或连字符")
+    return value
+
+
+def date_key(value):
+    value = label(value, "开奖日期", 10)
+    try:
+        return date.fromisoformat(value).isoformat()
+    except ValueError as exc:
+        raise RuleError("开奖日期须使用 YYYY-MM-DD 格式") from exc
+
+
+class Ledger:
+    def __init__(self, path=DEFAULT_DB):
+        self.path = Path(path)
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self.catalog = load_catalog(ROOT)
+        with self.connect() as db:
+            db.executescript(SCHEMA)
+
+    @contextmanager
+    def connect(self, write=False):
+        db = sqlite3.connect(self.path, timeout=10, isolation_level=None)
+        db.row_factory = sqlite3.Row
+        try:
+            db.execute("PRAGMA foreign_keys = ON")
+            db.execute("BEGIN IMMEDIATE" if write else "BEGIN")
+            yield db
+            db.commit()
+        finally:
+            db.close()
+
+    def _config(self, db):
+        row = db.execute("SELECT config FROM settings WHERE id = 1").fetchone()
+        return json.loads(row["config"]) if row else new_ledger_config(self.catalog)
+
+    def update_rates(self, rates, cycle=None):
+        if not isinstance(rates, dict):
+            raise RuleError("赔率设置格式无效")
+        with self.connect(write=True) as db:
+            config = self._config(db)
+            for key, pair in rates.items():
+                if not isinstance(pair, dict) or set(pair) != {"odds", "rebate"}:
+                    raise RuleError("玩法参数无效")
+                if key.startswith("wave/"):
+                    config["params"]["wave"].setdefault("by_selection", {})[key.split("/", 1)[1]] = pair
+                elif key in config["params"]:
+                    config["params"][key].update(pair)
+                else:
+                    raise RuleError("玩法参数无效")
+            if cycle is not None:
+                if not isinstance(cycle, str):
+                    raise RuleError("生肖顺序格式无效")
+                config.update(zodiac_cycle=list(cycle.strip()), map_name="自定义生肖表")
+            config["parameter_source"] = "SixCount 自定义配置"
+            config = validate_config(config, self.catalog)
+            db.execute("INSERT OR REPLACE INTO settings VALUES (1, ?)", (dumps(config),))
+
+    def save_chat(self, name, kind, region, enabled=False, wechat_id="", reply=False, operator_id="", chat_id=None):
+        if kind not in ("group", "friend"):
+            raise RuleError("请选择群聊或好友")
+        if type(enabled) is not bool or type(reply) is not bool:
+            raise RuleError("会话开关格式无效")
+        name = label(name, "会话名称", 100)
+        wechat_id = label(wechat_id, "微信会话标识", optional=True)
+        if wechat_id and wechat_id.endswith("@chatroom") != (kind == "group"):
+            raise RuleError("微信会话标识与会话类型不一致")
+        operator_id = label(operator_id, "查询人微信标识", optional=True)
+        with self.connect(write=True) as db:
+            values = (name, kind, region_key(region), enabled, wechat_id or None, reply, operator_id)
+            try:
+                if chat_id is None:
+                    return db.execute("INSERT INTO chat VALUES (NULL, ?, ?, ?, ?, ?, ?, ?)", values).lastrowid
+                previous = db.execute("SELECT * FROM chat WHERE id = ?", (chat_id,)).fetchone()
+                if previous is None:
+                    raise RuleError("会话不存在")
+                occupied = db.execute("SELECT 1 FROM message WHERE chat_id = ? LIMIT 1", (chat_id,)).fetchone()
+                if occupied and (previous["kind"] != kind or (previous["wechat_id"] and previous["wechat_id"] != wechat_id)):
+                    raise RuleError("已有流水的会话不能改绑其他微信会话，请新建一项")
+                db.execute("""UPDATE chat SET name=?, kind=?, region=?, enabled=?, wechat_id=?, reply=?, operator_id=?
+                    WHERE id=?""", (*values, chat_id))
+            except sqlite3.IntegrityError as exc:
+                raise RuleError("该会话名称或微信标识已存在") from exc
+            return chat_id
+
+    def live_chats(self):
+        with self.connect() as db:
+            return [dict(row) for row in db.execute("SELECT * FROM chat WHERE enabled=1 AND wechat_id IS NOT NULL ORDER BY id")]
+
+    def chat_binding(self, chat_id, expected_id):
+        with self.connect() as db:
+            row = db.execute("SELECT * FROM chat WHERE id=? AND enabled=1 AND wechat_id=?", (chat_id, expected_id)).fetchone()
+            return dict(row) if row else None
+
+    def claim_query(self, chat_id, expected_id, sender_key, source_id):
+        with self.connect(write=True) as db:
+            authorized = db.execute("""SELECT 1 FROM chat WHERE id=? AND enabled=1 AND reply=1
+                AND wechat_id=? AND operator_id=?""", (chat_id, expected_id, sender_key)).fetchone()
+            if not authorized:
+                return False
+            return bool(db.execute("INSERT OR IGNORE INTO command_receipt VALUES (?, ?)", (chat_id, source_id)).rowcount)
+
+    def current_period(self, region):
+        with self.connect() as db:
+            row = db.execute("SELECT id FROM period WHERE region=? ORDER BY open DESC, id DESC LIMIT 1", (region,)).fetchone()
+            return row["id"] if row else None
+
+    def create_period(self, region, issue, draw_date=""):
+        with self.connect(write=True) as db:
+            try:
+                period = db.execute("INSERT INTO period VALUES (NULL, ?, ?, ?, 1)", (
+                    region_key(region), issue_key(issue), date_key(draw_date) if draw_date else None,
+                )).lastrowid
+                db.execute("INSERT INTO period_opening VALUES (?, ?)", (period, int(datetime.now(timezone.utc).timestamp())))
+                return period
+            except sqlite3.IntegrityError as exc:
+                raise RuleError("期号已存在，或该地区已有收录中的期号") from exc
+
+    def close_period(self, period_id):
+        with self.connect(write=True) as db:
+            if not db.execute("UPDATE period SET open=0 WHERE id=?", (period_id,)).rowcount:
+                raise RuleError("期号不存在")
+
+    def ingest(self, chat_id, source_id, sender, body, *, expected_wechat_id=None, sender_key=None, source_time=None, review_id=None):
+        sender = label(sender, "发送者")
+        source_id = label(source_id, "消息标识", 240)
+        sender_key = label(sender_key or sender, "发送者标识")
+        if not isinstance(body, str) or not body.strip() or len(body) > 20000:
+            raise RuleError("消息正文须为 1 至 20000 字")
+        with self.connect(write=True) as db:
+            chat = db.execute("SELECT * FROM chat WHERE id=?", (chat_id,)).fetchone()
+            if chat is None or not chat["enabled"] or (expected_wechat_id is not None and chat["wechat_id"] != expected_wechat_id):
+                raise RuleError("该会话不在启用名单中")
+            previous = db.execute("SELECT * FROM message WHERE chat_id=? AND source_id=?", (chat_id, source_id)).fetchone()
+            if review_id is not None:
+                if not previous or previous["id"] != review_id or previous["status"] != "review" or expected_wechat_id is not None:
+                    raise RuleError("这条记录已经处理或不存在")
+                message_id = previous["id"]
+                period_context = json.loads(previous["period_context"])
+                default_region = previous["default_region"]
+                db.execute("UPDATE message SET corrected=? WHERE id=?", (body, message_id))
+            elif previous:
+                if (previous["body"], previous["sender_key"]) != (body, sender_key):
+                    raise RuleError("消息标识冲突，请人工核对")
+                return {"id": previous["id"], "status": previous["status"], "duplicate": True}
+            else:
+                period_context = {r["region"]: r["id"] for r in db.execute("""SELECT p.region, p.id FROM period p
+                    LEFT JOIN period_opening s ON s.period_id=p.id
+                    WHERE p.open=1 AND (? IS NULL OR COALESCE(s.opened_at, 0) <= ?)""", (source_time, source_time))}
+                default_region = chat["region"]
+                message_id = db.execute("""INSERT INTO message
+                    (chat_id, source_id, sender, sender_key, body, received_at, status, default_region, period_context)
+                    VALUES (?, ?, ?, ?, ?, ?, 'review', ?, ?)""",
+                    (chat_id, source_id, sender, sender_key, body, now(), default_region, dumps(period_context))).lastrowid
+
+            config = self._config(db)
+            try:
+                parsed = recognize(body, config, default_region)
+                scopes = []
+                for scope in parsed["scopes"]:
+                    period = db.execute("SELECT id FROM period WHERE id=? AND open=1", (period_context.get(scope["region"]),)).fetchone()
+                    if not period:
+                        raise RuleError(f"{REGIONS[scope['region']]}在消息收到时没有收录期，或原期已截止")
+                    scopes.append((message_id, period["id"], scope["total"], dumps(scope["items"]), dumps(config)))
+            except RuleError as exc:
+                db.execute("UPDATE message SET reason=? WHERE id=?", (str(exc), message_id))
+                return {"id": message_id, "status": "review", "reason": str(exc)}
+
+            db.executemany("INSERT INTO entry VALUES (NULL, ?, ?, ?, ?, ?)", scopes)
+            db.execute("UPDATE message SET status='posted', reason=NULL WHERE id=?", (message_id,))
+            return {"id": message_id, "status": "posted", "amount": parsed["total"]}
+
+    def review(self, message_id, body):
+        with self.connect() as db:
+            row = db.execute("SELECT * FROM message WHERE id=? AND status='review'", (message_id,)).fetchone()
+            if row is None:
+                raise RuleError("待核对消息不存在")
+        return self.ingest(row["chat_id"], row["source_id"], row["sender"], body, review_id=message_id)
+
+    def record_receipt(self, message_id, state):
+        with self.connect(write=True) as db:
+            db.execute("UPDATE message SET receipt=? WHERE id=?", (state, message_id))
+
+    def store_draw(self, period_id, numbers, draw_date, source, *, expected_issue=None, expected_region=None):
+        validate_draw(numbers)
+        draw_date = date_key(draw_date)
+        source = label(source, "开奖来源", 400)
+        with self.connect(write=True) as db:
+            period = db.execute("SELECT * FROM period WHERE id=?", (period_id,)).fetchone()
+            if period is None:
+                raise RuleError("期号不存在")
+            if ((expected_issue is not None and expected_issue != period["issue"])
+                    or (expected_region is not None and expected_region != period["region"])
+                    or (period["draw_date"] and period["draw_date"] != draw_date)):
+                raise RuleError("开奖号地区、期号或日期与当前账期不一致")
+            old = db.execute("SELECT * FROM draw WHERE period_id=?", (period_id,)).fetchone()
+            if old:
+                if json.loads(old["numbers"]) == numbers and old["draw_date"] == draw_date:
+                    return
+                raise RuleError("该期已录入不同的结果，请核对来源")
+            db.execute("INSERT INTO draw VALUES (?, ?, ?, ?, ?)", (period_id, dumps(numbers), draw_date, source, now()))
+            db.execute("UPDATE period SET open=0, draw_date=? WHERE id=?", (draw_date, period_id))
+
+    def overview(self, period_id=None, chat_id=None):
+        with self.connect() as db:
+            periods = [dict(row) for row in db.execute("SELECT * FROM period ORDER BY open DESC, id DESC")]
+            current = next((p for p in periods if p["id"] == period_id), None) if period_id is not None else next(iter(periods), None)
+            if current is None and period_id is not None:
+                raise RuleError("期号不存在")
+            chats = [dict(row) for row in db.execute("SELECT * FROM chat ORDER BY id")]
+            if chat_id is not None and not any(chat["id"] == chat_id for chat in chats):
+                raise RuleError("会话不存在")
+            all_orders = db.execute("""SELECT e.*, m.sender, m.sender_key, m.chat_id, m.body, m.corrected, m.received_at, m.receipt, c.name
+                FROM entry e JOIN message m ON e.message_id=m.id JOIN chat c ON m.chat_id=c.id
+                WHERE e.period_id=? AND (? IS NULL OR m.chat_id=?) ORDER BY e.id DESC""",
+                (current["id"] if current else None, chat_id, chat_id)).fetchall()
+            pending = [dict(row) for row in db.execute("""SELECT m.*, c.name FROM message m JOIN chat c ON m.chat_id=c.id
+                WHERE m.status='review' AND (? IS NULL OR m.chat_id=?) ORDER BY m.id DESC LIMIT 100""", (chat_id, chat_id))]
+            selected_draw = db.execute("SELECT * FROM draw WHERE period_id=?", (current["id"],)).fetchone() if current else None
+            config = self._config(db)
+
+        orders = [_as_order(row) for row in all_orders]
+        draw = dict(selected_draw) if selected_draw else None
+        if draw:
+            draw["numbers"] = json.loads(draw["numbers"])
+        results = settle(orders, draw["numbers"]) if draw else None
+        return {
+            "regions": REGIONS, "periods": periods, "period": current, "chats": chats,
+            "pending": pending, "draw": draw, "settlement": results, "risk": _number_risk(orders),
+            "total": fmt(sum(dec(row["amount"]) for row in all_orders)),
+            "orders": [{k: o[k] for k in ("id", "message_id", "body", "corrected", "client_name", "name", "amount", "items", "received_at", "receipt")} for o in orders],
+            "rates": [{"id": r["id"], "name": r["name"], "odds": config["params"][r["id"]]["odds"],
+                       "rebate": config["params"][r["id"]]["rebate"]} for r in self.catalog]
+                     + [{"id": f"wave/{name}", "name": f"独立波色 / {name}", **pair}
+                        for name, pair in config["params"]["wave"].get("by_selection", {}).items()],
+            "zodiac_cycle": "".join(config["zodiac_cycle"]), "parameter_source": config["parameter_source"],
+        }
+
+
+def _as_order(row):
+    order = dict(row)
+    order["items"] = json.loads(order["items"])
+    order["snapshot"] = json.loads(order.pop("config"))
+    order["client_id"] = (order["chat_id"], order["sender_key"])
+    order["client_name"] = order["sender"]
+    return order
+
+
+def _number_risk(orders):
+    amounts = [dec(0) for _ in range(50)]
+    payout = amounts.copy()
+    rebates = {}
+    for order in orders:
+        client = order["client_id"]
+        for item in order["items"]:
+            if item["play"] != "std":
+                continue
+            n = item["content"][0]
+            amount = dec(item["amount"])
+            amounts[n] += amount
+            payout[n] += amount * dec(item["odds"])
+            rebates[client] = rebates.get(client, dec(0)) + amount * dec(item["rebate"]) / 100
+    total = sum(amounts)
+    net = total - sum(refund_round(amount) for amount in rebates.values())
+    rows = [{"number": n, "amount": fmt(amounts[n]), "payout": fmt(payout[n]), "net": fmt(net - payout[n])}
+            for n in range(1, 50)]
+    return {"scope": "仅特码池，逐号按已入账赔率和返水试算", "total": fmt(total), "numbers": rows,
+            "worst": min(rows, key=lambda row: dec(row["net"])) if total else None}
