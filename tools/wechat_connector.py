@@ -2,7 +2,6 @@
 
 import argparse
 import logging
-import os
 import re
 import sys
 import time
@@ -15,6 +14,7 @@ sys.path[:0] = [str(ROOT / "src"), str(ROOT)]
 
 from engine import RuleError, dec, fmt
 from sixcount_ledger import DEFAULT_DB, REGIONS, Ledger
+from sixcount_report import report_font, report_images
 
 COMMANDS = {"报表", "总结", "图片总结"}
 
@@ -41,30 +41,6 @@ def report_lines(data, command):
     lines.extend(f"#{order['message_id']}    金额 {order['amount']}    中奖赔付 {fmt(hits[order['id']])}"
                  for order in data["orders"] if order["id"] in hits)
     return title, lines
-
-
-def report_images(directory, title, lines):
-    from PIL import Image, ImageDraw, ImageFont
-
-    font_path = Path(os.environ.get("WINDIR", r"C:\Windows")) / "Fonts" / "msyh.ttc"
-    head = ImageFont.truetype(str(font_path), 32)
-    body = ImageFont.truetype(str(font_path), 22)
-    paths = []
-    pages = (len(lines) + 23) // 24
-    for idx in range(pages):
-        rows = lines[idx * 24:(idx + 1) * 24]
-        height = 128 + 36 * len(rows)
-        image = Image.new("RGB", (920, height), "#fffefa")
-        pen = ImageDraw.Draw(image)
-        pen.rectangle((0, 0, 920, 83), fill="#203a2b")
-        pen.text((25, 22), title, font=head, fill="white")
-        for i, line in enumerate(rows):
-            pen.text((25, 99 + 36 * i), line, font=body, fill="#242a24")
-        pen.text((25, height - 25), f"{idx + 1}/{pages} 页", font=body, fill="#294a37")
-        path = Path(directory) / f"sixcount-{idx + 1}.png"
-        image.save(path)
-        paths.append(path)
-    return paths
 
 
 def resolve_conversation(db, name):
@@ -138,15 +114,15 @@ def callback(ledger, binding, start_time, send_image=None, *, verify_target=None
                 chat.SendMsg("当前地区尚未创建期号。")
                 return
             data = ledger.overview(period, room_id)
-            title, lines = report_lines(data, command)
             if command != "图片总结" or not data["draw"]:
+                title, lines = report_lines(data, command)
                 output = [title, *lines[:25]]
                 if len(lines) > 25:
                     output.append("更多命中明细请打开统计工作台。")
                 chat.SendMsg("\n".join(output))
                 return
             with TemporaryDirectory(prefix="sixcount-report-") as directory:
-                for path in report_images(directory, title, lines):
+                for path in report_images(directory, data):
                     if not allowed() or not send_image(str(path), name):
                         break
 
@@ -173,8 +149,8 @@ def main():
         from wechatauto import WeChat
         from wechatauto.db import WeChatDB
         if args.reply:
-            from PIL import ImageFont
-            ImageFont.truetype(str(Path(os.environ.get("WINDIR", r"C:\Windows")) / "Fonts" / "msyh.ttc"), 22)
+            report_font(22)
+            report_font(22, True)
     except (ImportError, OSError) as exc:
         parser.error(f"连接器依赖或中文字体不可用：{exc}")
 

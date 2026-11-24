@@ -16,6 +16,7 @@ sys.path[:0] = [str(ROOT / "src"), str(ROOT)]
 from engine import RuleError
 from sixcount_draws import fetch_draw, source_status
 from sixcount_ledger import DEFAULT_DB, Ledger, dumps
+from sixcount_report import report_pages
 
 FILES = {
     "/": ("dashboard.html", "text/html"),
@@ -76,13 +77,16 @@ class DashboardHandler(BaseHTTPRequestHandler):
         if target.path in FILES:
             name, mime = FILES[target.path]
             self.send_bytes(HTTPStatus.OK, (ROOT / "web" / name).read_bytes(), mime)
-        elif target.path == "/api/overview":
+        elif target.path in ("/api/overview", "/api/report"):
             query = parse_qs(target.query)
             try:
                 period = identifier(query.get("period", [None])[0], optional=True)
                 chat = identifier(query.get("chat", [None])[0], optional=True)
                 data = self.server.ledger.overview(period, chat)
-                self.send_json(HTTPStatus.OK, data | {"sources": source_status()})
+                if target.path == "/api/report":
+                    self.send_json(HTTPStatus.OK, {"pages": list(report_pages(data))})
+                else:
+                    self.send_json(HTTPStatus.OK, data | {"sources": source_status()})
             except RuleError as exc:
                 self.send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
         else:

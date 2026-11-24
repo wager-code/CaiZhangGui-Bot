@@ -13,6 +13,7 @@ sys.path[:0] = [str(ROOT / "src"), str(ROOT)]
 from engine import RuleError
 from sixcount_draws import fetch_draw, matching_result, parse_macau_html
 from sixcount_ledger import Ledger
+from sixcount_report import PAGE_SIZE, report_detail, report_pages
 from tools.demo_data import DRAW_DATE, ISSUE, NUMBERS, seed
 from tools.wechat_connector import callback, message_text, resolve_conversation
 
@@ -31,6 +32,35 @@ class LedgerTests(unittest.TestCase):
         self.assertEqual(board["risk"]["worst"], {"number": 7, "amount": "76", "payout": "3572", "net": "-2896"})
         self.assertEqual([line["amount"] for line in reversed(board["settlement"]["lines"]) if line["hit"]], ["10", "20", "20"])
         self.assertFalse(board["period"]["open"])
+
+    def test_image_summary_includes_every_entry_and_ledger_totals(self):
+        seed(self.ledger)
+        board = self.ledger.overview()
+        detail = report_detail(board)
+        self.assertEqual(detail["rows"], [(1, "200", ""), (2, "40", "中特 10"), (3, "320", "中特 20"),
+                                          (4, "144", ""), (5, "20", "特肖 20"), (6, "25", "")])
+        self.assertIn(("中特", "30 × 47 = 1,410"), detail["payouts"])
+        self.assertIn(("账本取整差额", "0.04"), detail["rebates"])
+        page, = report_pages(board)
+        labels = [op[3] for op in page["ops"] if op[0] == "text"]
+        self.assertIn("749 − 30 − 1,630 = -911", labels)
+        self.assertNotIn("演示成员", labels)
+
+    def test_image_summary_paginates_without_resetting_order_numbers(self):
+        room = self.ledger.save_chat("演示会话", "group", "Macau", enabled=True)
+        period = self.ledger.create_period("Macau", ISSUE, DRAW_DATE)
+        for i in range(PAGE_SIZE + 1):
+            self.ledger.ingest(room, f"example:{i}", "演示成员", "17各12")
+        self.ledger.store_draw(period, NUMBERS, DRAW_DATE, "样例")
+        first, last = report_pages(self.ledger.overview(period, room))
+        first_labels = [op[3] for op in first["ops"] if op[0] == "text"]
+        last_labels = [op[3] for op in last["ops"] if op[0] == "text"]
+        self.assertIn("第 1 / 2 页", first_labels)
+        self.assertIn(str(PAGE_SIZE), first_labels)
+        self.assertIn("第 2 / 2 页", last_labels)
+        self.assertIn(str(PAGE_SIZE + 1), last_labels)
+        self.assertNotIn("中奖赔付", first_labels)
+        self.assertIn("中奖赔付", last_labels)
 
     def test_allowlist_repeat_and_rate_snapshot(self):
         club = self.ledger.save_chat("群甲", "group", "Macau", enabled=True, wechat_id="1@chatroom")
@@ -118,6 +148,25 @@ class LedgerTests(unittest.TestCase):
         self.assertEqual(resolve_conversation(SimpleNamespace(search_contact=lambda _: [near, exact]), "群甲"), "1@chatroom")
         with self.assertRaises(RuleError):
             resolve_conversation(SimpleNamespace(search_contact=lambda _: [same, exact]), "群甲")
+
+    def test_image_command_uses_settled_report_for_bound_conversation(self):
+        room = self.ledger.save_chat("演示会话", "group", "Macau", enabled=True, wechat_id="1@chatroom",
+                                     reply=True, operator_id="operator")
+        period = self.ledger.create_period("Macau", ISSUE, DRAW_DATE)
+        self.ledger.ingest(room, "sample", "演示成员", "17各12")
+        self.ledger.store_draw(period, NUMBERS, DRAW_DATE, "样例")
+        delivered = []
+        chat = SimpleNamespace(who="演示会话", _wxid="1@chatroom")
+        msg = SimpleNamespace(attr="friend", type="text", sender_wxid="operator", create_time=int(time.time()),
+                              sort_seq=1, local_id=2, content="operator:\n图片总结")
+        send = lambda path, name: delivered.append((path, name)) or True
+        receive = callback(self.ledger, self.ledger.live_chats()[0], msg.create_time, send)
+        with patch("tools.wechat_connector.report_images", return_value=[Path("example.png")]) as render:
+            receive(msg, chat)
+            receive(msg, chat)
+            render.assert_called_once()
+            self.assertEqual(render.call_args.args[1]["settlement"]["total"]["bet"], "12")
+        self.assertEqual(delivered, [("example.png", "演示会话")])
 
     def test_group_sender_prefix_must_match_metadata(self):
         incoming = SimpleNamespace(content="somebody:\n报表", sender_wxid="operator")

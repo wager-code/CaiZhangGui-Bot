@@ -191,45 +191,61 @@ async function saveEditor(event) {
   }
 }
 
-function downloadReport() {
-  const {draw, settlement, orders, period, regions: names} = state;
+function reportCanvas(page) {
+  const canvas = document.createElement('canvas');
+  canvas.width = page.width;
+  canvas.height = page.height;
+  const ctx = canvas.getContext('2d');
+  for (const [type, ...args] of page.ops) {
+    if (type === 'box') {
+      const [x, y, width, height, fill, radius, border] = args;
+      ctx.beginPath();
+      ctx.roundRect(x, y, width, height, radius);
+      if (fill) { ctx.fillStyle = fill; ctx.fill(); }
+      if (border) { ctx.strokeStyle = border; ctx.stroke(); }
+    } else if (type === 'line') {
+      const [x1, y1, x2, y2, color] = args;
+      ctx.beginPath();
+      ctx.strokeStyle = color;
+      ctx.moveTo(x1, y1);
+      ctx.lineTo(x2, y2);
+      ctx.stroke();
+    } else {
+      const [x, y, label, size, color, bold, align, limit] = args;
+      const face = `"Microsoft YaHei", "PingFang SC", sans-serif`;
+      const weight = bold ? 'bold' : 'normal';
+      ctx.font = `${weight} ${size}px ${face}`;
+      const width = ctx.measureText(label).width;
+      if (width > limit) ctx.font = `${weight} ${Math.max(8, Math.floor(size * limit / width))}px ${face}`;
+      ctx.fillStyle = color;
+      ctx.textAlign = align;
+      ctx.textBaseline = 'middle';
+      ctx.fillText(label, x, y);
+    }
+  }
+  return canvas;
+}
+
+async function downloadReport(control) {
+  const {draw, orders, period} = state;
   if (!draw || !orders.length) return;
-  const payouts = new Map();
-  for (const line of settlement.lines.filter((item) => item.hit)) payouts.set(line.order_id, (payouts.get(line.order_id) || 0) + Number(line.payout));
-  const pageLength = 30;
-  const pages = Math.ceil(orders.length / pageLength);
-  for (let index = 0; index < pages; index += 1) {
-    const rows = orders.slice(index * pageLength, (index + 1) * pageLength);
-    const canvas = document.createElement('canvas');
-    canvas.width = 960;
-    canvas.height = 254 + rows.length * 36;
-    const ctx = canvas.getContext('2d');
-    ctx.fillStyle = '#f8f8f1'; ctx.fillRect(0, 0, canvas.width, canvas.height);
-    ctx.fillStyle = '#203a2b'; ctx.fillRect(0, 0, canvas.width, 108);
-    ctx.fillStyle = '#fffefa'; ctx.font = 'bold 27px Microsoft YaHei, sans-serif';
-    ctx.fillText(`SixCount  ${names[period.region]} ${period.issue} · 结算总结`, 28, 45, 820);
-    ctx.font = '18px Microsoft YaHei, sans-serif';
-    ctx.fillText(`${draw.draw_date}   ${draw.numbers.slice(0, 6).map(two).join('   ')}  +  ${two(draw.numbers[6])}      ${index + 1}/${pages} 页`, 28, 82);
-    ctx.fillStyle = '#294a37'; ctx.fillText('单号      会话 / 发送者', 28, 137);
-    [ ['统计金额', 650], ['命中赔付', 816] ].forEach(([label, x]) => ctx.fillText(label, x, 137));
-    rows.forEach((o, i) => {
-      const y = 169 + 36 * i;
-      ctx.fillStyle = i % 2 === 0 ? '#edf1e9' : '#fffefa'; ctx.fillRect(16, y - 22, 928, 36);
-      ctx.fillStyle = '#242a24'; ctx.fillText(`#${o.message_id}   ${o.name} / ${o.client_name}`, 28, y, 586);
-      ctx.fillText(amount(o.amount), 650, y); ctx.fillText(payouts.has(o.id) ? amount(payouts.get(o.id)) : '—', 816, y);
-    });
-    const t = settlement.total;
-    ctx.fillStyle = '#203a2b'; ctx.font = 'bold 21px Microsoft YaHei, sans-serif';
-    ctx.fillText(`统计 ${amount(t.bet)}   −   赔付 ${amount(t.payout)}   −   返水 ${amount(t.rebate)}   =   净额 ${amount(t.net)}`, 28, 194 + 36 * rows.length, 904);
-    canvas.toBlob((blob) => {
-      if (!blob) { notify('图片生成失败。', 'error'); return; }
+  const query = new URLSearchParams({period: period.id});
+  if (chatFilter.value) query.set('chat', chatFilter.value);
+  control.disabled = true;
+  try {
+    const {pages} = await api(`/api/report?${query}`);
+    for (const [i, page] of pages.entries()) {
+      const canvas = reportCanvas(page);
+      const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/png'));
+      if (!blob) throw new Error('图片生成失败。');
       const link = document.createElement('a');
-      link.download = `SixCount-${period.region}-${period.issue.replaceAll('/', '-')}-${index + 1}.png`;
+      link.download = `SixCount-${period.region}-${period.issue.replaceAll('/', '-')}-${i + 1}.png`;
       link.href = URL.createObjectURL(blob);
       link.click();
       setTimeout(() => URL.revokeObjectURL(link.href), 1000);
-    });
-  }
+    }
+  } catch (error) { notify(error.message, 'error'); }
+  finally { control.disabled = !state.draw || !state.orders.length; }
 }
 
 document.addEventListener('click', (event) => {
@@ -244,7 +260,7 @@ document.addEventListener('click', (event) => {
     $('page-title').textContent = titles[tab];
     if (tab === 'rates' && state) renderRates();
   } else if (action === 'dismiss') { if (!$('editor-submit').disabled) dialog.close(); }
-  else if (action === 'image') downloadReport();
+  else if (action === 'image') downloadReport(control);
   else if (action === 'risk') {
     selectedRisk = Number(id);
     renderRisk(state.risk);
