@@ -17,6 +17,7 @@ from engine import RuleError, dec, fmt
 from sixcount_ledger import DEFAULT_DB, REGIONS, Ledger
 from sixcount_report import report_font, report_images
 from tools.wechat_desktop import ForegroundChat
+from tools.wechat_tray import ListenerHealth, WindowsTray
 
 COMMANDS = {"报表", "总结", "图片总结"}
 
@@ -64,21 +65,27 @@ def message_text(msg, is_group):
     return text
 
 
-def callback(ledger, binding, start_time, *, reply_account=None):
+def callback(ledger, binding, start_time, *, reply_account=None, health=None):
     room_id, expected = binding["id"], binding["wechat_id"]
     name = binding["name"]
 
     def respond(msg, chat):
         if (getattr(chat, "_wxid", None) != expected or getattr(chat, "who", None) != name
-                or getattr(msg, "attr", None) != "friend" or getattr(msg, "type", None) != "text"):
+                or getattr(msg, "attr", None) != "friend"):
             return
-        sender = getattr(msg, "sender_wxid", None) or (expected if binding["kind"] == "friend" else None)
-        text = message_text(msg, is_group=binding["kind"] == "group")
         received = getattr(msg, "create_time", None)
         seq = getattr(msg, "sort_seq", None)
         local_id = getattr(msg, "local_id", None)
-        if not sender or type(received) not in (float, int) or not start_time <= received <= time.time() + 60 or not seq or not local_id:
+        if type(received) not in (float, int) or not start_time <= received <= time.time() + 60 or not seq or not local_id:
             return
+        if health is not None:
+            health.message(received)
+        if getattr(msg, "type", None) != "text":
+            return
+        sender = getattr(msg, "sender_wxid", None) or (expected if binding["kind"] == "friend" else None)
+        if not sender:
+            return
+        text = message_text(msg, is_group=binding["kind"] == "group")
         event = f"wechat:{seq}:{local_id}"
         if text in COMMANDS:
             if reply_account:
@@ -186,14 +193,21 @@ def main():
     bindings = ledger.live_chats()
     if not args.resolve and not bindings:
         parser.error("请先在后台启用会话并填写微信会话标识")
-    db = WeChatDB()
     if args.resolve:
         try:
-            print(resolve_conversation(db, args.resolve))
+            print(resolve_conversation(WeChatDB(), args.resolve))
         except RuleError as exc:
             parser.error(str(exc))
         return
 
+    health = ListenerHealth(room["wechat_id"] for room in bindings)
+
+    class ObservedDB(WeChatDB):
+        def get_new_messages(self, user, since_seq=0, limit=200):
+            read = super().get_new_messages
+            return health.poll(user, lambda: read(user, since_seq=since_seq, limit=limit))
+
+    db = ObservedDB()
     # The library's listener uses WeChatDB only. Supplying a GUI placeholder
     # keeps the receiver independent of whether the main window exists.
     wx = WeChat(db=db, gui=object())
@@ -204,17 +218,18 @@ def main():
             expected = room["wechat_id"]
             if resolve_conversation(db, room["name"]) != expected:
                 raise RuleError(f"会话 {room['id']} 的微信标识与配置不一致")
-            receiver = callback(ledger, room, started, reply_account=account_id)
+            receiver = callback(ledger, room, started, reply_account=account_id, health=health)
             subscribed = wx.AddListenChat(nickname=room["name"], callback=receiver)
             if not subscribed or getattr(subscribed, "_wxid", None) != expected:
                 raise RuleError(f"会话 {room['id']} 未找到或绑定不匹配")
-        print(f"SixCount 已绑定 {len(bindings)} 个会话。Ctrl+C 停止。", flush=True)
+        health.ready()
+        print(f"SixCount 已绑定 {len(bindings)} 个会话。可在 Windows 右下角查看连接器状态。Ctrl+C 停止。", flush=True)
 
     try:
         account_id = db.get_self_info().get("username")
         if not account_id:
             raise RuleError("无法确认当前微信账号")
-        with account_sender_lock(account_id):
+        with account_sender_lock(account_id), WindowsTray(health):
             try:
                 if args.reply:
                     desktop = ForegroundChat(db, account_id, resolve_conversation)

@@ -35,7 +35,7 @@ python -B -X utf8 tools/serve.py
 
 ### 指定会话的微信连接器
 
-可选依赖为 Windows 电脑微信和 [`wechatauto-replica`](https://github.com/fanyuantaier/wechatauto-replica)。需要发图片总结时另装 Pillow。电脑微信 4.1.15.56 与 `wechatauto-replica` 1.3.0.1 已通过单群新消息入账、自动文字回执及 PNG 发送验收。多群长时间运行、断线恢复和其他微信版本尚待验证。
+连接器使用 Windows 电脑微信、[`wechatauto-replica`](https://github.com/fanyuantaier/wechatauto-replica) 和 Pillow。电脑微信 4.1.15.56 与 `wechatauto-replica` 1.3.0.1 已通过单群新消息入账、自动文字回执及 PNG 发送验收。多群长时间运行、断线恢复和其他微信版本尚待验证。
 
 ```powershell
 python -m pip install wechatauto-replica Pillow
@@ -46,6 +46,8 @@ python -B -X utf8 tools/wechat_connector.py
 将解析出来的会话标识填入后台的对应会话并启用。连接器启动时只订阅名单中的已绑定会话，新增或重绑时重启连接器。每条入账前复核名单和会话标识；停用会话立即阻止后续入账。若后台使用自定义 `--db`，连接器也要指定同一个路径。
 
 电脑微信保持登录和联网即可后台收录。启动监听无需打开微信主窗。只收录时运行上面的命令。
+
+连接器运行时，Windows 右下角显示 SixCount 托盘图标。若图标被收起，点任务栏的「^」即可找到。绿色表示当前 Windows 用户的电脑微信在运行，且所有已绑定会话最近都能读库。黄色表示正在检查；红色表示电脑微信未运行、读库出错或有会话在 15 秒内没有成功轮询。鼠标悬停可查看最近成功读库和最近收到新消息的时间。绿色只反映本机接收状态，微信服务器的连接和回执发送结果需另行确认。停止连接器时图标消失。
 
 需要回复时，加 `--reply` 并在对应会话启用「允许自动回执和查询回复」。新消息入账时会同时保存待发回执。报表、总结和图片总结只接受已配置查询人的指令，并绑定原会话和期号。报表图片仍使用微软雅黑生成分页 PNG。
 
