@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>SixCount · 统计工作台</title>
+  <link rel="stylesheet" href="/dashboard.css">
+  <script defer src="/dashboard.js"></script>
+</head>
+<body>
+  <aside class="rail">
+    <a class="brand" href="/" aria-label="SixCount 首页"><span class="brand-symbol" aria-hidden="true">6</span><span>SixCount<small>统计工作台</small></span></a>
+    <nav aria-label="工作台">
+      <button data-tab="overview" type="button" aria-current="page">期次总览</button>
+      <button data-tab="review" type="button">待核对 <span id="review-count" class="count"></span></button>
+      <button data-tab="chats" type="button">会话名单</button>
+      <button data-tab="rates" type="button">赔率与映射</button>
+    </nav>
+    <div class="rail-foot"><span class="local-dot"></span>本机账本</div>
+  </aside>
+  <main>
+    <header class="page-head">
+      <div><p class="kicker">SIXCOUNT / 统计工作台</p><h1 id="page-title">期次总览</h1></div>
+      <div class="actions"><button type="button" data-action="period">新建期号</button><button class="primary" type="button" data-action="message">录入消息</button></div>
+    </header>
+    <p id="notice" class="notice" role="status" hidden></p>
+    <section id="overview" aria-label="期次总览">
+      <div class="filters">
+        <label>地区与期号 <select id="period-filter" aria-label="筛选期号"></select></label>
+        <label>会话 <select id="chat-filter" aria-label="筛选会话"></select></label>
+        <span id="period-status" class="status"></span>
+        <button class="quiet" type="button" data-action="close-period">截止收录</button>
+      </div>
+      <section id="draw-strip" class="draw-strip" aria-label="开奖"></section>
+      <dl id="metrics" class="metrics" aria-label="期次统计"></dl>
+      <div class="workspace">
+        <section class="panel" aria-labelledby="entries-title">
+          <header class="panel-head"><div><h2 id="entries-title">入账明细</h2><p id="entries-meta"></p></div><button type="button" data-action="image">下载图片总结</button></header>
+          <div id="entries"></div>
+        </section>
+        <section class="panel exposure" aria-labelledby="risk-title">
+          <header class="panel-head"><div><h2 id="risk-title">特码逐号风险</h2><p id="risk-scope"></p></div></header>
+          <div id="risk" class="risk-body"></div>
+        </section>
+      </div>
+    </section>
+    <section id="review" hidden aria-label="待核对"><div class="panel"><header class="panel-head"><div><h2>待核对消息</h2><p>原文保留，确认通过后才会写入原账期。</p></div></header><div id="pending"></div></div></section>
+    <section id="chats" hidden aria-label="会话名单"><div class="panel"><header class="panel-head"><div><h2>已配置会话</h2><p>微信连接器只处理启用且绑定了微信标识的会话。</p></div><button type="button" class="primary" data-action="chat">添加会话</button></header><div id="chat-list"></div></div></section>
+    <section id="rates" hidden aria-label="赔率与映射"><div class="panel"><header class="panel-head"><div><h2>新入账默认参数</h2><p id="rate-source"></p></div></header><form id="rates-form"><div class="rate-toolbar"><label>生肖顺序（01号起）<input name="cycle" maxlength="12" required></label><button type="submit" class="primary">保存默认参数</button></div><div id="rate-list"></div></form></div></section>
+  </main>
+  <dialog id="editor">
+    <form id="editor-form">
+      <header class="dialog-head"><h2 id="editor-title"></h2><button type="button" data-action="dismiss" class="quiet" aria-label="关闭">关闭</button></header>
+      <div id="editor-fields" class="editor-fields"></div>
+      <p class="form-error" id="editor-error" role="alert" hidden></p>
+      <footer class="dialog-foot"><button type="button" data-action="dismiss">取消</button><button type="submit" id="editor-submit" class="primary">保存</button></footer>
+    </form>
+  </dialog>
+</body>
+</html>

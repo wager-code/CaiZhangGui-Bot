@@ -1,0 +1,69 @@
+{
+  "schema": 1,
+  "synthetic_only": true,
+  "description": "根据当前工作台的识别规则构造，用于检验新单、跨行输入和待核对。号码与金额为独立构造的合成值。",
+  "default_region": "Macau",
+  "cases": [
+    {
+      "id": "rate-before-region",
+      "text": "47倍新澳：04、23各13",
+      "status": "posted",
+      "items": [
+        ["Macau", "std", [4], "13", "47"],
+        ["Macau", "std", [23], "13", "47"]
+      ]
+    },
+    {
+      "id": "rate-on-first-line",
+      "text": "46倍\n香港特码 24各16",
+      "status": "posted",
+      "items": [
+        ["HK", "std", [24], "16", "46"]
+      ]
+    },
+    {
+      "id": "number-with-explicit-unit",
+      "text": "31号14元",
+      "status": "posted",
+      "items": [
+        ["Macau", "std", [31], "14", "46"]
+      ]
+    },
+    {
+      "id": "separate-region-lines",
+      "text": "新澳 14各26\n香港 39各18",
+      "status": "posted",
+      "items": [
+        ["Macau", "std", [14], "26", "46"],
+        ["HK", "std", [39], "18", "46"]
+      ]
+    },
+    {
+      "id": "duplicate-lines",
+      "text": "32各24\n32各24",
+      "status": "posted",
+      "items": [
+        ["Macau", "std", [32], "24", "46"],
+        ["Macau", "std", [32], "24", "46"]
+      ]
+    },
+    {
+      "id": "missing-number",
+      "text": "买37",
+      "status": "review",
+      "items": []
+    },
+    {
+      "id": "rate-only-last-line",
+      "text": "16各22\n33各14\n47倍",
+      "status": "review",
+      "items": []
+    },
+    {
+      "id": "unsupported-play-in-mixed-message",
+      "text": "34各19\n三不中 02 11 43各12",
+      "status": "review",
+      "items": []
+    }
+  ]
+}
