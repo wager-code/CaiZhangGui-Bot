@@ -14,7 +14,7 @@ from engine import RuleError
 from sixcount_draws import fetch_draw, matching_result, parse_macau_html
 from sixcount_ledger import Ledger
 from tools.demo_data import DRAW_DATE, ISSUE, NUMBERS, seed
-from tools.wechat_connector import callback, resolve_conversation
+from tools.wechat_connector import callback, message_text, resolve_conversation
 
 
 class LedgerTests(unittest.TestCase):
@@ -91,21 +91,21 @@ class LedgerTests(unittest.TestCase):
         actual = SimpleNamespace(who="群甲", _wxid="1@chatroom", SendMsg=lambda text: sent.append(text) or True)
         wrong = SimpleNamespace(who="群甲", _wxid="2@chatroom", SendMsg=actual.SendMsg)
         msg = SimpleNamespace(attr="friend", type="text", sender="甲", sender_wxid="operator",
-                              create_time=int(time.time()), sort_seq=70, local_id=1, content="45各10")
+                              create_time=int(time.time()), sort_seq=70, local_id=1, content="operator:\r\n17各12")
         handler = callback(self.ledger, self.ledger.live_chats()[0], msg.create_time, lambda *_: True)
         handler(msg, wrong)
         handler(msg, actual)
         handler(msg, actual)
-        self.assertEqual(self.ledger.overview()["total"], "10")
+        self.assertEqual(self.ledger.overview()["total"], "12")
         self.assertEqual(len(sent), 1)
-        msg.content, msg.sort_seq, msg.sender_wxid = "报表", 71, "other"
+        msg.content, msg.sort_seq, msg.sender_wxid = "other:\n报表", 71, "other"
         handler(msg, actual)
         self.assertEqual(len(sent), 1)
-        msg.sender_wxid = "operator"
+        msg.content, msg.sender_wxid = "operator:\n报表", "operator"
         handler(msg, actual)
         handler(msg, actual)
         self.assertEqual(len(sent), 2)
-        self.assertIn("统计金额 10", sent[-1])
+        self.assertIn("统计金额 12", sent[-1])
         self.ledger.save_chat("群甲", "group", "Macau", wechat_id="1@chatroom", chat_id=room)
         msg.sort_seq = 72
         handler(msg, actual)
@@ -118,6 +118,13 @@ class LedgerTests(unittest.TestCase):
         self.assertEqual(resolve_conversation(SimpleNamespace(search_contact=lambda _: [near, exact]), "群甲"), "1@chatroom")
         with self.assertRaises(RuleError):
             resolve_conversation(SimpleNamespace(search_contact=lambda _: [same, exact]), "群甲")
+
+    def test_group_sender_prefix_must_match_metadata(self):
+        incoming = SimpleNamespace(content="somebody:\n报表", sender_wxid="operator")
+        self.assertEqual(message_text(incoming, True), incoming.content)
+        incoming.sender_wxid = "somebody"
+        self.assertEqual(message_text(incoming, True), "报表")
+        self.assertEqual(message_text(incoming, False), incoming.content)
 
 
 class DrawTests(unittest.TestCase):

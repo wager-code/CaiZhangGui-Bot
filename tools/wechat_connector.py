@@ -76,6 +76,16 @@ def resolve_conversation(db, name):
     return matches.pop()
 
 
+def message_text(msg, is_group):
+    """Remove WeChat's group-sender envelope when it matches the source identity."""
+    text = msg.content.strip()
+    if is_group and msg.sender_wxid:
+        header, separator, body = text.partition("\n")
+        if separator and header.rstrip() == f"{msg.sender_wxid}:":
+            return body.strip()
+    return text
+
+
 def callback(ledger, binding, start_time, send_image=None, *, verify_target=None, send_lock=None):
     room_id, expected = binding["id"], binding["wechat_id"]
     name = binding["name"]
@@ -90,8 +100,8 @@ def callback(ledger, binding, start_time, send_image=None, *, verify_target=None
         if (getattr(chat, "_wxid", None) != expected or getattr(chat, "who", None) != name
                 or getattr(msg, "attr", None) != "friend" or getattr(msg, "type", None) != "text"):
             return
-        text = msg.content.strip()
         sender = getattr(msg, "sender_wxid", None) or (expected if binding["kind"] == "friend" else None)
+        text = message_text(msg, is_group=binding["kind"] == "group")
         received = getattr(msg, "create_time", None)
         seq = getattr(msg, "sort_seq", None)
         local_id = getattr(msg, "local_id", None)

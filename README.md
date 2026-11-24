@@ -35,11 +35,11 @@ python -B -X utf8 tools/serve.py
 
 ### 指定会话的微信连接器
 
-可选依赖为 Windows 电脑微信和 [`wechatauto-replica`](https://github.com/fanyuantaier/wechatauto-replica)。需要发图片总结时另装 Pillow。该连接器使用第三方桌面库，当前有隔离的接收、隔离与去重测试，普通微信真机收发兼容性仍需验证。
+可选依赖为 Windows 电脑微信和 [`wechatauto-replica`](https://github.com/fanyuantaier/wechatauto-replica)。需要发图片总结时另装 Pillow。电脑微信 4.1.15.56 与 `wechatauto-replica` 1.3.0.1 已通过单群新消息入账、自动文字回执及 PNG 发送验收。多群长时间运行、断线恢复和其他微信版本尚待验证。
 
 ```powershell
 python -m pip install wechatauto-replica Pillow
-python -B -X utf8 tools/wechat_connector.py --resolve "测试群"
+python -B -X utf8 tools/wechat_connector.py --resolve "此处填你要绑定的群聊名称"
 python -B -X utf8 tools/wechat_connector.py
 ```
 
