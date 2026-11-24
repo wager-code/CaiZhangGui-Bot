@@ -1,0 +1,186 @@
+"""Run the SixCount dashboard on this computer."""
+
+import argparse
+import json
+import logging
+import sys
+from http import HTTPStatus
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from threading import Event, Thread
+from urllib.parse import parse_qs, urlsplit
+from uuid import UUID
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path[:0] = [str(ROOT / "src"), str(ROOT)]
+
+from engine import RuleError
+from sixcount_draws import fetch_draw, source_status
+from sixcount_ledger import DEFAULT_DB, Ledger, dumps
+from sixcount_report import report_pages
+from tools.draw_sync import watch_draw
+
+FILES = {
+    "/": ("dashboard.html", "text/html"),
+    "/dashboard.css": ("dashboard.css", "text/css"),
+    "/dashboard.js": ("dashboard.js", "text/javascript"),
+}
+MAX_REQUEST = 120_000
+
+
+def identifier(value, optional=False):
+    if optional and value in (None, ""):
+        return None
+    if type(value) not in (int, str) or not str(value).isascii() or not str(value).isdecimal():
+        raise RuleError("编号格式无效")
+    if len(str(value)) > 18 or int(value) < 1:
+        raise RuleError("编号格式无效")
+    return int(value)
+
+
+class DashboardServer(ThreadingHTTPServer):
+    def __init__(self, port, ledger, auto_draw=False):
+        self.ledger = ledger
+        self.auto_draw = auto_draw
+        super().__init__(("127.0.0.1", port), DashboardHandler)
+
+
+class DashboardHandler(BaseHTTPRequestHandler):
+    def log_message(self, format, *args):
+        pass
+
+    def send_bytes(self, status, payload, mime):
+        self.send_response(status)
+        self.send_header("Content-Type", mime + "; charset=utf-8")
+        self.send_header("Content-Length", str(len(payload)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Content-Security-Policy", "default-src 'self'; img-src 'self' data: blob:; style-src 'self'; base-uri 'none'; frame-ancestors 'none'")
+        self.end_headers()
+        if payload:
+            self.wfile.write(payload)
+
+    def send_json(self, status, value):
+        self.send_bytes(status, dumps(value).encode("utf-8"), "application/json")
+
+    def guarded(self):
+        port = self.server.server_port
+        hosts = (f"127.0.0.1:{port}", f"localhost:{port}")
+        host = self.headers.get("Host")
+        origin = self.headers.get("Origin")
+        if host not in hosts or (origin and origin != f"http://{host}"):
+            self.send_json(HTTPStatus.FORBIDDEN, {"error": "请从本机工作台访问"})
+            return False
+        return True
+
+    def do_GET(self):
+        if not self.guarded():
+            return
+        target = urlsplit(self.path)
+        if target.path in FILES:
+            name, mime = FILES[target.path]
+            self.send_bytes(HTTPStatus.OK, (ROOT / "web" / name).read_bytes(), mime)
+        elif target.path in ("/api/overview", "/api/report"):
+            query = parse_qs(target.query)
+            try:
+                period = identifier(query.get("period", [None])[0], optional=True)
+                chat = identifier(query.get("chat", [None])[0], optional=True)
+                data = self.server.ledger.overview(period, chat)
+                if target.path == "/api/report":
+                    self.send_json(HTTPStatus.OK, {"pages": list(report_pages(data))})
+                else:
+                    self.send_json(HTTPStatus.OK, data | {"sources": source_status(), "auto_draw": self.server.auto_draw})
+            except RuleError as exc:
+                self.send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+        else:
+            self.send_json(HTTPStatus.NOT_FOUND, {"error": "页面不存在"})
+
+    def do_POST(self):
+        if not self.guarded():
+            return
+        try:
+            if self.headers.get_content_type() != "application/json":
+                raise RuleError("请求须使用 JSON")
+            length = int(self.headers.get("Content-Length", 0))
+            if not 1 <= length <= MAX_REQUEST:
+                raise RuleError("请求大小无效")
+            body = json.loads(self.rfile.read(length))
+            if not isinstance(body, dict):
+                raise RuleError("请求格式无效")
+            self.send_json(HTTPStatus.OK, self.mutate(self.path, body))
+        except (RuleError, ValueError, RecursionError) as exc:
+            message = str(exc) if isinstance(exc, RuleError) else "请求格式无效"
+            self.send_json(HTTPStatus.BAD_REQUEST, {"error": message})
+        except Exception:
+            logging.exception("后台请求处理失败")
+            self.send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": "后台处理失败，请查看程序日志"})
+
+    def mutate(self, route, body):
+        ledger = self.server.ledger
+        if route == "/api/chats":
+            chat_id = ledger.save_chat(body.get("name"), body.get("kind"), body.get("region"),
+                                       body.get("enabled", False), body.get("wechat_id", ""),
+                                       body.get("reply", False), body.get("operator_id", ""),
+                                       identifier(body.get("id"), optional=True))
+            return {"id": chat_id}
+        if route == "/api/periods":
+            return {"id": ledger.create_period(body.get("region"), body.get("issue"), body.get("date"))}
+        if route == "/api/periods/close":
+            ledger.close_period(identifier(body.get("period_id")))
+            return {}
+        if route == "/api/messages":
+            token = body.get("submission_id")
+            if not isinstance(token, str) or len(token) != 36:
+                raise RuleError("录入标识格式无效")
+            return ledger.ingest(identifier(body.get("chat_id")), "manual:" + UUID(token).hex, body.get("sender"), body.get("body"))
+        if route == "/api/review":
+            return ledger.review(identifier(body.get("id")), body.get("body"))
+        if route == "/api/draws":
+            ledger.store_draw(identifier(body.get("period_id")), body.get("numbers"), body.get("date"), "人工录入")
+            return {}
+        if route == "/api/draws/sync":
+            period_id = identifier(body.get("period_id"))
+            with ledger.connect() as db:
+                period = db.execute("SELECT region, issue FROM period WHERE id=?", (period_id,)).fetchone()
+            if period is None:
+                raise RuleError("期号不存在")
+            numbers, date, source = fetch_draw(period["region"], period["issue"])
+            ledger.store_draw(period_id, numbers, date, source, expected_issue=period["issue"], expected_region=period["region"])
+            return {}
+        if route == "/api/rates":
+            ledger.update_rates(body.get("rates"), body.get("cycle"))
+            return {}
+        raise RuleError("操作不存在")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    workspace = parser.add_mutually_exclusive_group()
+    workspace.add_argument("--db", type=Path)
+    workspace.add_argument("--demo", action="store_true", help="仅使用独立的演示账本")
+    parser.add_argument("--port", type=int, default=8765)
+    parser.add_argument("--auto-draw", action="store_true", help="每两分钟检查当前新澳和香港期号的开奖结果")
+    args = parser.parse_args()
+    ledger = Ledger(DEFAULT_DB.with_name("demo.sqlite3") if args.demo else args.db or DEFAULT_DB)
+    if args.demo:
+        from demo_data import seed
+        seed(ledger)
+    run_dashboard(DashboardServer(args.port, ledger, args.auto_draw and not args.demo))
+
+
+def run_dashboard(server):
+    with server:
+        stop = Event()
+        if server.auto_draw:
+            Thread(target=watch_draw, args=(server.ledger, stop), name="sixcount-draw", daemon=True).start()
+        print(f"SixCount http://127.0.0.1:{server.server_port}", flush=True)
+        try:
+            server.serve_forever()
+        except KeyboardInterrupt:
+            pass
+        finally:
+            stop.set()
+
+
+if __name__ == "__main__":
+    main()
