@@ -142,6 +142,7 @@ class LedgerTests(unittest.TestCase):
         dispatch_one(self.ledger, "account", desktop)
         dispatch_one(self.ledger, "account", desktop)
         self.assertEqual(desktop.send.call_count, 1)
+        self.assertEqual(desktop.send.call_args.kwargs["text"], "已录入：12")
         self.assertEqual(self.ledger.overview()["orders"][0]["receipt"], "回执已确认")
         msg.content, msg.sort_seq, msg.sender_wxid = "other:\n报表", 71, "other"
         handler(msg, actual)
@@ -165,6 +166,8 @@ class LedgerTests(unittest.TestCase):
         self.ledger.create_period("Macau", ISSUE)
         for source in ("one", "two"):
             self.ledger.ingest(room, source, "演示成员", "17各12", expected_wechat_id="1@chatroom", reply_account="account")
+        with self.ledger.connect(write=True) as db:
+            db.execute("UPDATE wechat_reply SET content='已入账 #' || message_id || ' · 12' WHERE source_id='one'")
         desktop = Mock()
         desktop.current.return_value = ("群甲", "1@chatroom")
         desktop.send.side_effect = [None, False]
@@ -172,6 +175,7 @@ class LedgerTests(unittest.TestCase):
         self.assertEqual(desktop.send.call_count, 1)
         dispatch_one(self.ledger, "account", desktop)
         self.assertEqual(desktop.send.call_args_list[0].args[1]["id"], desktop.send.call_args_list[1].args[1]["id"])
+        self.assertEqual(desktop.send.call_args.kwargs["text"], "已录入：12")
         first = desktop.send.call_args.args[1]["id"]
         second = self.ledger.claim_wechat_reply("account", "群甲", "1@chatroom")
         self.assertNotEqual(first, second["id"])
