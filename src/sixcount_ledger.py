@@ -49,7 +49,18 @@ CREATE TABLE IF NOT EXISTS settings (id INTEGER PRIMARY KEY CHECK (id = 1), conf
 CREATE TABLE IF NOT EXISTS command_receipt (
     chat_id INTEGER NOT NULL REFERENCES chat(id), source_id TEXT NOT NULL, PRIMARY KEY (chat_id, source_id)
 );
+CREATE TABLE IF NOT EXISTS wechat_reply (
+    id INTEGER PRIMARY KEY, chat_id INTEGER NOT NULL REFERENCES chat(id), source_id TEXT NOT NULL,
+    account_id TEXT NOT NULL, wechat_id TEXT NOT NULL, chat_name TEXT NOT NULL,
+    operator_id TEXT, message_id INTEGER REFERENCES message(id), period_id INTEGER REFERENCES period(id),
+    kind TEXT NOT NULL, content TEXT NOT NULL, state TEXT NOT NULL DEFAULT 'queued',
+    UNIQUE (chat_id, source_id)
+);
+CREATE INDEX IF NOT EXISTS pending_wechat_reply ON wechat_reply (account_id, state, chat_name, id);
 """
+
+REPLY_RECEIPTS = {"queued": "待发送 · 请打开对应微信会话", "sending": "回执待核对",
+                  "sent": "回执已确认", "unknown": "回执待核对"}
 
 
 def now():
@@ -172,18 +183,52 @@ class Ledger:
             row = db.execute("SELECT * FROM chat WHERE id=? AND enabled=1 AND wechat_id=?", (chat_id, expected_id)).fetchone()
             return dict(row) if row else None
 
-    def claim_query(self, chat_id, expected_id, sender_key, source_id):
+    def queue_wechat_query(self, chat_id, expected_id, sender_key, source_id, account_id, command):
         with self.connect(write=True) as db:
-            authorized = db.execute("""SELECT 1 FROM chat WHERE id=? AND enabled=1 AND reply=1
+            chat = db.execute("""SELECT * FROM chat WHERE id=? AND enabled=1 AND reply=1
                 AND wechat_id=? AND operator_id=?""", (chat_id, expected_id, sender_key)).fetchone()
-            if not authorized:
-                return False
-            return bool(db.execute("INSERT OR IGNORE INTO command_receipt VALUES (?, ?)", (chat_id, source_id)).rowcount)
+            if not chat or not db.execute("INSERT OR IGNORE INTO command_receipt VALUES (?, ?)", (chat_id, source_id)).rowcount:
+                return
+            period = db.execute("SELECT id FROM period WHERE region=? ORDER BY open DESC, id DESC LIMIT 1",
+                                (chat["region"],)).fetchone()
+            db.execute("""INSERT INTO wechat_reply
+                (chat_id, source_id, account_id, wechat_id, chat_name, operator_id, period_id, kind, content)
+                VALUES (?, ?, ?, ?, ?, ?, ?, 'report', ?)""",
+                (chat_id, source_id, account_id, expected_id, chat["name"], sender_key, period["id"] if period else None, command))
 
-    def current_period(self, region):
+    def has_wechat_replies(self, account_id):
         with self.connect() as db:
-            row = db.execute("SELECT id FROM period WHERE region=? ORDER BY open DESC, id DESC LIMIT 1", (region,)).fetchone()
-            return row["id"] if row else None
+            return db.execute("""SELECT 1 FROM wechat_reply r JOIN chat c ON c.id=r.chat_id
+                WHERE r.account_id=? AND r.state='queued' AND c.enabled=1 AND c.reply=1
+                AND c.name=r.chat_name AND c.wechat_id=r.wechat_id
+                AND (r.operator_id IS NULL OR c.operator_id=r.operator_id) LIMIT 1""", (account_id,)).fetchone() is not None
+
+    def claim_wechat_reply(self, account_id, chat_name, wechat_id):
+        with self.connect(write=True) as db:
+            row = db.execute("""SELECT r.* FROM wechat_reply r JOIN chat c ON c.id=r.chat_id
+                WHERE r.account_id=? AND r.state='queued' AND r.chat_name=? AND r.wechat_id=?
+                AND c.enabled=1 AND c.reply=1 AND c.name=r.chat_name AND c.wechat_id=r.wechat_id
+                AND (r.operator_id IS NULL OR c.operator_id=r.operator_id)
+                AND NOT EXISTS (SELECT 1 FROM wechat_reply active WHERE active.account_id=r.account_id AND active.state='sending')
+                ORDER BY r.id LIMIT 1""", (account_id, chat_name, wechat_id)).fetchone()
+            if row is None:
+                return None
+            db.execute("UPDATE wechat_reply SET state='sending' WHERE id=?", (row["id"],))
+            if row["message_id"] is not None:
+                db.execute("UPDATE message SET receipt=? WHERE id=?", (REPLY_RECEIPTS["sending"], row["message_id"]))
+            return dict(row)
+
+    def finish_wechat_reply(self, job, state):
+        if state not in ("queued", "sent", "unknown"):
+            raise ValueError("invalid reply state")
+        with self.connect(write=True) as db:
+            if db.execute("UPDATE wechat_reply SET state=? WHERE id=? AND state='sending'", (state, job["id"])).rowcount and job["message_id"] is not None:
+                db.execute("UPDATE message SET receipt=? WHERE id=?", (REPLY_RECEIPTS[state], job["message_id"]))
+
+    def recover_wechat_replies(self, account_id):
+        """A restarted sender cannot tell whether an interrupted send reached WeChat."""
+        with self.connect(write=True) as db:
+            db.execute("UPDATE wechat_reply SET state='unknown' WHERE state='sending' AND account_id=?", (account_id,))
 
     def create_period(self, region, issue, draw_date=""):
         with self.connect(write=True) as db:
@@ -201,7 +246,8 @@ class Ledger:
             if not db.execute("UPDATE period SET open=0 WHERE id=?", (period_id,)).rowcount:
                 raise RuleError("期号不存在")
 
-    def ingest(self, chat_id, source_id, sender, body, *, expected_wechat_id=None, sender_key=None, source_time=None, review_id=None):
+    def ingest(self, chat_id, source_id, sender, body, *, expected_wechat_id=None, sender_key=None, source_time=None,
+               review_id=None, reply_account=None):
         sender = label(sender, "发送者")
         source_id = label(source_id, "消息标识", 240)
         sender_key = label(sender_key or sender, "发送者标识")
@@ -248,6 +294,13 @@ class Ledger:
 
             db.executemany("INSERT INTO entry VALUES (NULL, ?, ?, ?, ?, ?)", scopes)
             db.execute("UPDATE message SET status='posted', reason=NULL WHERE id=?", (message_id,))
+            if reply_account and expected_wechat_id and chat["reply"]:
+                response = f"已入账 #{message_id} · {parsed['total']}"
+                db.execute("""INSERT INTO wechat_reply
+                    (chat_id, source_id, account_id, wechat_id, chat_name, message_id, kind, content)
+                    VALUES (?, ?, ?, ?, ?, ?, 'text', ?)""",
+                    (chat_id, source_id, reply_account, expected_wechat_id, chat["name"], message_id, response))
+                db.execute("UPDATE message SET receipt=? WHERE id=?", (REPLY_RECEIPTS["queued"], message_id))
             return {"id": message_id, "status": "posted", "amount": parsed["total"]}
 
     def review(self, message_id, body):
@@ -256,10 +309,6 @@ class Ledger:
             if row is None:
                 raise RuleError("待核对消息不存在")
         return self.ingest(row["chat_id"], row["source_id"], row["sender"], body, review_id=message_id)
-
-    def record_receipt(self, message_id, state):
-        with self.connect(write=True) as db:
-            db.execute("UPDATE message SET receipt=? WHERE id=?", (state, message_id))
 
     def store_draw(self, period_id, numbers, draw_date, source, *, expected_issue=None, expected_region=None):
         validate_draw(numbers)

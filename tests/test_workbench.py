@@ -5,7 +5,7 @@ import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "src"), str(ROOT)]
@@ -15,7 +15,8 @@ from sixcount_draws import fetch_draw, matching_result, parse_macau_html
 from sixcount_ledger import Ledger
 from sixcount_report import PAGE_SIZE, report_detail, report_pages
 from tools.demo_data import DRAW_DATE, ISSUE, NUMBERS, seed
-from tools.wechat_connector import callback, message_text, resolve_conversation
+from tools.wechat_connector import callback, dispatch_one, message_text, resolve_conversation
+from tools.wechat_desktop import ForegroundChat
 
 
 class LedgerTests(unittest.TestCase):
@@ -117,29 +118,107 @@ class LedgerTests(unittest.TestCase):
         room = self.ledger.save_chat("群甲", "group", "Macau", enabled=True, wechat_id="1@chatroom",
                                     reply=True, operator_id="operator")
         self.ledger.create_period("Macau", ISSUE)
-        sent = []
-        actual = SimpleNamespace(who="群甲", _wxid="1@chatroom", SendMsg=lambda text: sent.append(text) or True)
-        wrong = SimpleNamespace(who="群甲", _wxid="2@chatroom", SendMsg=actual.SendMsg)
+        desktop = Mock()
+        desktop.current.return_value = None
+        desktop.send.return_value = True
+        actual = SimpleNamespace(who="群甲", _wxid="1@chatroom")
+        wrong = SimpleNamespace(who="群甲", _wxid="2@chatroom")
         msg = SimpleNamespace(attr="friend", type="text", sender="甲", sender_wxid="operator",
                               create_time=int(time.time()), sort_seq=70, local_id=1, content="operator:\r\n17各12")
-        handler = callback(self.ledger, self.ledger.live_chats()[0], msg.create_time, lambda *_: True)
+        handler = callback(self.ledger, self.ledger.live_chats()[0], msg.create_time, reply_account="account")
         handler(msg, wrong)
         handler(msg, actual)
         handler(msg, actual)
         self.assertEqual(self.ledger.overview()["total"], "12")
-        self.assertEqual(len(sent), 1)
+        self.assertIn("待发送", self.ledger.overview()["orders"][0]["receipt"])
+        dispatch_one(self.ledger, "account", desktop)
+        desktop.send.assert_not_called()
+        desktop.current.return_value = ("群甲", "2@chatroom")
+        dispatch_one(self.ledger, "account", desktop)
+        desktop.send.assert_not_called()
+        desktop.current.return_value = ("群甲", "1@chatroom")
+        dispatch_one(self.ledger, "another-account", desktop)
+        desktop.send.assert_not_called()
+        dispatch_one(self.ledger, "account", desktop)
+        dispatch_one(self.ledger, "account", desktop)
+        self.assertEqual(desktop.send.call_count, 1)
+        self.assertEqual(self.ledger.overview()["orders"][0]["receipt"], "回执已确认")
         msg.content, msg.sort_seq, msg.sender_wxid = "other:\n报表", 71, "other"
         handler(msg, actual)
-        self.assertEqual(len(sent), 1)
+        dispatch_one(self.ledger, "account", desktop)
+        self.assertEqual(desktop.send.call_count, 1)
         msg.content, msg.sender_wxid = "operator:\n报表", "operator"
         handler(msg, actual)
         handler(msg, actual)
-        self.assertEqual(len(sent), 2)
-        self.assertIn("统计金额 12", sent[-1])
+        dispatch_one(self.ledger, "account", desktop)
+        dispatch_one(self.ledger, "account", desktop)
+        self.assertEqual(desktop.send.call_count, 2)
+        self.assertIn("统计金额 12", desktop.send.call_args.kwargs["text"])
         self.ledger.save_chat("群甲", "group", "Macau", wechat_id="1@chatroom", chat_id=room)
         msg.sort_seq = 72
         handler(msg, actual)
-        self.assertEqual(len(sent), 2)
+        dispatch_one(self.ledger, "account", desktop)
+        self.assertEqual(desktop.send.call_count, 2)
+
+    def test_uncertain_and_interrupted_replies_are_never_resent(self):
+        room = self.ledger.save_chat("群甲", "group", "Macau", enabled=True, wechat_id="1@chatroom", reply=True)
+        self.ledger.create_period("Macau", ISSUE)
+        for source in ("one", "two"):
+            self.ledger.ingest(room, source, "演示成员", "17各12", expected_wechat_id="1@chatroom", reply_account="account")
+        desktop = Mock()
+        desktop.current.return_value = ("群甲", "1@chatroom")
+        desktop.send.side_effect = [None, False]
+        dispatch_one(self.ledger, "account", desktop)
+        self.assertEqual(desktop.send.call_count, 1)
+        dispatch_one(self.ledger, "account", desktop)
+        self.assertEqual(desktop.send.call_args_list[0].args[1]["id"], desktop.send.call_args_list[1].args[1]["id"])
+        first = desktop.send.call_args.args[1]["id"]
+        second = self.ledger.claim_wechat_reply("account", "群甲", "1@chatroom")
+        self.assertNotEqual(first, second["id"])
+        restarted = Ledger(self.ledger.path)
+        restarted.recover_wechat_replies("account")
+        dispatch_one(restarted, "account", desktop)
+        self.assertFalse(restarted.has_wechat_replies("account"))
+        self.assertEqual(desktop.send.call_count, 2)
+
+    def test_background_or_nonempty_draft_never_readies_the_sender(self):
+        desktop = ForegroundChat.__new__(ForegroundChat)
+        desktop.window = Mock()
+        desktop.window.GetForegroundWindow.return_value = 123
+        desktop.window.IsWindowVisible.return_value = True
+        desktop.window.IsIconic.return_value = True
+        desktop._account_matches = Mock(return_value=True)
+        desktop.driver = Mock()
+        desktop.uia = None
+        self.assertIsNone(desktop.current())
+        desktop.driver.assert_not_called()
+        desktop.window.IsIconic.return_value = False
+        desktop.window.IsWindowVisible.return_value = False
+        self.assertIsNone(desktop.current())
+        desktop.driver.assert_not_called()
+        desktop.window.IsWindowVisible.return_value = True
+        desktop.driver.return_value._read_edit_value.return_value = "正在编辑的草稿"
+        self.assertIsNone(desktop.current())
+        desktop.driver.return_value._chat_input.return_value.SendKeys.assert_not_called()
+
+    def test_switching_windows_after_paste_never_presses_enter(self):
+        desktop = ForegroundChat.__new__(ForegroundChat)
+        desktop._foreground = Mock(return_value=123)
+        desktop._account_matches = Mock(return_value=True)
+        desktop.db = Mock()
+        desktop.db.get_messages.return_value = []
+        uia = Mock()
+        uia.current_chat.return_value = "群甲"
+        uia._read_edit_value.return_value = ""
+        edit = Mock()
+
+        def lose_focus(*_args, **_kwargs):
+            desktop._foreground.return_value = 999
+
+        edit.SendKeys.side_effect = lose_focus
+        job = {"chat_name": "群甲", "wechat_id": "1@chatroom"}
+        self.assertFalse(desktop.send((123, uia, edit, "群甲", "1@chatroom"), job, text="演示回执"))
+        edit.SendKeys.assert_called_once_with("{Ctrl}v", waitTime=0.05)
 
     def test_connector_rejects_ambiguous_display_names(self):
         exact = {"username": "1@chatroom", "nick_name": "群甲"}
@@ -155,18 +234,22 @@ class LedgerTests(unittest.TestCase):
         period = self.ledger.create_period("Macau", ISSUE, DRAW_DATE)
         self.ledger.ingest(room, "sample", "演示成员", "17各12")
         self.ledger.store_draw(period, NUMBERS, DRAW_DATE, "样例")
-        delivered = []
+        desktop = Mock()
+        desktop.current.return_value = ("演示会话", "1@chatroom")
+        desktop.send.return_value = True
         chat = SimpleNamespace(who="演示会话", _wxid="1@chatroom")
         msg = SimpleNamespace(attr="friend", type="text", sender_wxid="operator", create_time=int(time.time()),
                               sort_seq=1, local_id=2, content="operator:\n图片总结")
-        send = lambda path, name: delivered.append((path, name)) or True
-        receive = callback(self.ledger, self.ledger.live_chats()[0], msg.create_time, send)
+        receive = callback(self.ledger, self.ledger.live_chats()[0], msg.create_time, reply_account="account")
         with patch("tools.wechat_connector.report_images", return_value=[Path("example.png")]) as render:
             receive(msg, chat)
             receive(msg, chat)
+            render.assert_not_called()
+            dispatch_one(self.ledger, "account", desktop)
             render.assert_called_once()
             self.assertEqual(render.call_args.args[1]["settlement"]["total"]["bet"], "12")
-        self.assertEqual(delivered, [("example.png", "演示会话")])
+        desktop.send.assert_called_once()
+        self.assertEqual(desktop.send.call_args.kwargs["image"], Path("example.png"))
 
     def test_group_sender_prefix_must_match_metadata(self):
         incoming = SimpleNamespace(content="somebody:\n报表", sender_wxid="operator")

@@ -1,13 +1,14 @@
 """Connect selected local WeChat conversations to the SixCount ledger on Windows."""
 
 import argparse
+import hashlib
 import logging
 import re
 import sys
 import time
+from contextlib import contextmanager
 from pathlib import Path
-from tempfile import TemporaryDirectory
-from threading import Lock
+from tempfile import TemporaryDirectory, gettempdir
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "src"), str(ROOT)]
@@ -15,6 +16,7 @@ sys.path[:0] = [str(ROOT / "src"), str(ROOT)]
 from engine import RuleError, dec, fmt
 from sixcount_ledger import DEFAULT_DB, REGIONS, Ledger
 from sixcount_report import report_font, report_images
+from tools.wechat_desktop import ForegroundChat
 
 COMMANDS = {"报表", "总结", "图片总结"}
 
@@ -62,15 +64,9 @@ def message_text(msg, is_group):
     return text
 
 
-def callback(ledger, binding, start_time, send_image=None, *, verify_target=None, send_lock=None):
+def callback(ledger, binding, start_time, *, reply_account=None):
     room_id, expected = binding["id"], binding["wechat_id"]
     name = binding["name"]
-    send_lock = send_lock or Lock()
-
-    def allowed():
-        current = ledger.chat_binding(room_id, expected)
-        return bool(current and current["reply"] and current["name"] == name
-                    and (verify_target is None or verify_target(name) == expected))
 
     def respond(msg, chat):
         if (getattr(chat, "_wxid", None) != expected or getattr(chat, "who", None) != name
@@ -85,46 +81,13 @@ def callback(ledger, binding, start_time, send_image=None, *, verify_target=None
             return
         event = f"wechat:{seq}:{local_id}"
         if text in COMMANDS:
-            handle_query(chat, sender, event, text)
+            if reply_account:
+                ledger.queue_wechat_query(room_id, expected, sender, event, reply_account, text)
             return
         if not re.search(r"\d|[各每][一二两三四五六七八九十百千万]", text):
             return
-        result = ledger.ingest(room_id, event, getattr(msg, "sender", None) or sender, text,
-                               expected_wechat_id=expected, sender_key=sender, source_time=received)
-        if send_image is None or result.get("duplicate") or result["status"] != "posted":
-            return
-        with send_lock:
-            if not allowed():
-                return
-            ledger.record_receipt(result["id"], "回执结果待核对")
-            if chat.SendMsg(f"已入账 #{result['id']} · {result['amount']}"):
-                ledger.record_receipt(result["id"], "客户端已提交回执")
-
-    def handle_query(chat, sender, event, command):
-        if send_image is None or not ledger.claim_query(room_id, expected, sender, event):
-            return
-        current = ledger.chat_binding(room_id, expected)
-        if current is None:
-            return
-        period = ledger.current_period(current["region"])
-        with send_lock:
-            if not allowed():
-                return
-            if period is None:
-                chat.SendMsg("当前地区尚未创建期号。")
-                return
-            data = ledger.overview(period, room_id)
-            if command != "图片总结" or not data["draw"]:
-                title, lines = report_lines(data, command)
-                output = [title, *lines[:25]]
-                if len(lines) > 25:
-                    output.append("更多命中明细请打开统计工作台。")
-                chat.SendMsg("\n".join(output))
-                return
-            with TemporaryDirectory(prefix="sixcount-report-") as directory:
-                for path in report_images(directory, data):
-                    if not allowed() or not send_image(str(path), name):
-                        break
+        ledger.ingest(room_id, event, getattr(msg, "sender", None) or sender, text,
+                      expected_wechat_id=expected, sender_key=sender, source_time=received, reply_account=reply_account)
 
     def receive(msg, chat):
         try:
@@ -137,10 +100,75 @@ def callback(ledger, binding, start_time, send_image=None, *, verify_target=None
     return receive
 
 
+def dispatch_one(ledger, account_id, desktop):
+    if not ledger.has_wechat_replies(account_id):
+        return
+    try:
+        opened = desktop.current()
+    except RuleError:
+        return
+    if opened is None:
+        return
+    job = ledger.claim_wechat_reply(account_id, *opened[-2:])
+    if job is None:
+        return
+
+    def send(**payload):
+        current = ledger.chat_binding(job["chat_id"], job["wechat_id"])
+        if not current or current["name"] != job["chat_name"] or not current["reply"]:
+            return None
+        if job["operator_id"] is not None and current["operator_id"] != job["operator_id"]:
+            return None
+        return desktop.send(opened, job, **payload)
+
+    result = False
+    try:
+        if job["kind"] == "text":
+            result = send(text=job["content"])
+        elif job["period_id"] is None:
+            result = send(text="当前地区尚未创建期号。")
+        else:
+            data = ledger.overview(job["period_id"], job["chat_id"])
+            if job["content"] == "图片总结" and data["draw"]:
+                with TemporaryDirectory(prefix="sixcount-report-") as directory:
+                    for i, path in enumerate(report_images(directory, data)):
+                        sent = send(image=path)
+                        result = False if i and sent is None else sent
+                        if not result:
+                            break
+            else:
+                title, lines = report_lines(data, job["content"])
+                output = [title, *lines[:25]]
+                if len(lines) > 25:
+                    output.append("更多命中明细请打开统计工作台。")
+                result = send(text="\n".join(output))
+    finally:
+        ledger.finish_wechat_reply(job, "queued" if result is None else "sent" if result else "unknown")
+
+
+@contextmanager
+def account_sender_lock(account_id):
+    import msvcrt
+
+    key = hashlib.sha256(account_id.encode()).hexdigest()
+    path = Path(gettempdir()) / f"sixcount-wechat-{key}.lock"
+    with path.open("a+b") as lock:
+        lock.seek(0)
+        try:
+            msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+        except OSError as exc:
+            raise RuleError("已有 SixCount 连接器正在服务此微信账号") from exc
+        try:
+            yield
+        finally:
+            lock.seek(0)
+            msvcrt.locking(lock.fileno(), msvcrt.LK_UNLCK, 1)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--db", type=Path, default=DEFAULT_DB)
-    parser.add_argument("--reply", action="store_true", help="允许已启用回执的会话收到回复")
+    parser.add_argument("--reply", action="store_true", help="保存待回执，打开对应微信会话时发送")
     parser.add_argument("--resolve", metavar="会话名称", help="查找指定会话并显示其微信标识，不发送")
     args = parser.parse_args()
     if sys.platform != "win32":
@@ -166,29 +194,47 @@ def main():
             parser.error(str(exc))
         return
 
-    wx = WeChat(db=db)
-    send_lock = Lock()
+    # The library's listener uses WeChatDB only. Supplying a GUI placeholder
+    # keeps the receiver independent of whether the main window exists.
+    wx = WeChat(db=db, gui=object())
 
-    def verify_target(name):
-        return resolve_conversation(db, name)
+    def listen(account_id=None):
+        started = int(time.time())
+        for room in bindings:
+            expected = room["wechat_id"]
+            if resolve_conversation(db, room["name"]) != expected:
+                raise RuleError(f"会话 {room['id']} 的微信标识与配置不一致")
+            receiver = callback(ledger, room, started, reply_account=account_id)
+            subscribed = wx.AddListenChat(nickname=room["name"], callback=receiver)
+            if not subscribed or getattr(subscribed, "_wxid", None) != expected:
+                raise RuleError(f"会话 {room['id']} 未找到或绑定不匹配")
+        print(f"SixCount 已绑定 {len(bindings)} 个会话。Ctrl+C 停止。", flush=True)
 
-    def send_image(path, name):
-        return wx._gui.send_image(path, name, verify=True)
-
-    for room in bindings:
-        expected = room["wechat_id"]
-        try:
-            if verify_target(room["name"]) != expected:
-                raise RuleError("会话标识与配置不一致")
-        except RuleError as exc:
-            parser.error(f"会话 {room['id']} {exc}")
-        listener = callback(ledger, room, int(time.time()), send_image if args.reply else None,
-                            verify_target=verify_target, send_lock=send_lock)
-        subscribed = wx.AddListenChat(nickname=room["name"], callback=listener)
-        if not subscribed or getattr(subscribed, "_wxid", None) != expected:
-            parser.error(f"会话 {room['id']} 未找到或微信标识不匹配，请重新核对")
-    print(f"SixCount 已绑定 {len(bindings)} 个会话。Ctrl+C 停止。", flush=True)
-    wx.KeepRunning()
+    try:
+        account_id = db.get_self_info().get("username")
+        if not account_id:
+            raise RuleError("无法确认当前微信账号")
+        with account_sender_lock(account_id):
+            try:
+                if args.reply:
+                    desktop = ForegroundChat(db, account_id, resolve_conversation)
+                    ledger.recover_wechat_replies(account_id)
+                    listen(account_id)
+                    while True:
+                        try:
+                            dispatch_one(ledger, account_id, desktop)
+                        except Exception:
+                            logging.exception("微信待发消息无法确认")
+                        time.sleep(1)
+                else:
+                    listen()
+                    wx.KeepRunning()
+            finally:
+                wx.StopListening(True)
+    except (RuleError, ImportError) as exc:
+        parser.error(str(exc))
+    except KeyboardInterrupt:
+        pass
 
 
 if __name__ == "__main__":
