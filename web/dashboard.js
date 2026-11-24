@@ -96,7 +96,12 @@ function renderDraw(period, draw) {
     return;
   }
   const source = state.sources[period.region];
-  const metadata = draw ? `${draw.draw_date} · ${draw.source}` : (source.configured ? source.description : '尚未配置在线数据源');
+  let metadata = draw ? `${draw.draw_date} · ${draw.source}` : (source.configured ? source.description : '尚未配置在线数据源');
+  if (!draw && state.auto_draw && ['Macau', 'HK'].includes(period.region) && source.configured) {
+    const check = state.draw_check;
+    const mode = period.region === 'Macau' ? '双源核对' : source.description;
+    metadata = check ? `${timestamps.format(new Date(check.checked_at))} · ${check.problem}` : `当前期号自动检查 · ${mode}`;
+  }
   const balls = (draw?.numbers ?? []).map((n, i) => `${i === 6 ? '<span class="ball-plus" aria-hidden="true">+</span>' : ''}<span class="ball${i === 6 ? ' extra' : ''}"${i === 6 ? ` aria-label="特码 ${two(n)}"` : ''}>${two(n)}</span>`).join('');
   $('draw-strip').innerHTML = `<div class="draw-copy"><h2>${draw ? '开奖结果' : '待开奖'}</h2><p>${safe(metadata)}${source.reference && !draw ? ` · <a href="${safe(source.reference)}" target="_blank" rel="noreferrer">查开奖</a>` : ''}</p></div>${balls ? `<div class="balls">${balls}</div>` : '<div class="draw-actions"><button data-action="manual-draw">手动录入</button><button data-action="sync-draw" ' + (source.configured ? '' : 'disabled') + '>同步开奖</button></div>'}`;
 }
@@ -137,7 +142,7 @@ function openEditor(mode, id) {
   }
   const periodName = `${state.regions[current?.region] || ''} ${safe(current?.issue)}`;
   const edits = {
-    period: ['新建期号', `<label>地区<select name="region">${regions(current?.region)}</select></label><label>期号<input name="issue" maxlength="48" required placeholder="例如 2026327"></label><label>开奖日期（可选）<input name="date" type="date"></label>`],
+    period: ['新建期号', `<label>地区<select name="region">${regions(current?.region)}</select></label><label>期号<input name="issue" maxlength="48" required placeholder="新澳 2026327，香港 26/109"></label><label>开奖日期（可选）<input name="date" type="date"></label>`],
     chat: [c ? '编辑会话' : '添加会话', `<label>好友备注或群名<input name="name" maxlength="100" value="${safe(c?.name)}" required></label><label>会话类型<select name="kind">${option('group','群聊',c?.kind)}${option('friend','好友',c?.kind)}</select></label><label>默认地区<select name="region">${regions(c?.region)}</select></label><label>微信会话标识（连接器使用）<input name="wechat_id" maxlength="120" value="${safe(c?.wechat_id)}" placeholder="群聊以 @chatroom 结尾"></label><label>允许查报表的微信用户标识<input name="operator_id" maxlength="120" value="${safe(c?.operator_id)}"></label><label class="check"><input name="enabled" type="checkbox" ${c?.enabled ? 'checked' : ''}>启用收录</label><label class="check"><input name="reply" type="checkbox" ${c?.reply ? 'checked' : ''}>允许自动回执和查询回复</label>`],
     message: ['手动录入消息', `<label>会话<select name="chat_id">${enabled.map((v) => option(v.id, v.name, chatFilter.value)).join('')}</select></label><label>发送者<input name="sender" maxlength="120" required></label><label>消息原文<textarea name="body" maxlength="20000" required></textarea></label>`],
     review: ['核对消息', `<p class="text-block">${safe(m?.reason)}</p><label>核对后的文本<textarea name="body" maxlength="20000" required>${safe(m?.corrected || m?.body)}</textarea></label>`],

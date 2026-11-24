@@ -3,6 +3,7 @@
 import json
 import re
 import sqlite3
+import sys
 from contextlib import contextmanager
 from datetime import date, datetime, timezone
 from pathlib import Path
@@ -13,7 +14,7 @@ from engine import (
 )
 from tools.recognize import recognize
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(sys._MEIPASS) if getattr(sys, "frozen", False) else Path(__file__).resolve().parents[1]
 REGIONS = {"Macau": "新澳", "OldMacau": "老澳", "HK": "香港"}
 DEFAULT_DB = ROOT / "local" / "sixcount.sqlite3"
 SCHEMA = """
@@ -45,6 +46,9 @@ CREATE TABLE IF NOT EXISTS draw (
     period_id INTEGER PRIMARY KEY REFERENCES period(id), numbers TEXT NOT NULL,
     draw_date TEXT NOT NULL, source TEXT NOT NULL, recorded_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS draw_check (
+    period_id INTEGER PRIMARY KEY REFERENCES period(id), checked_at TEXT NOT NULL, problem TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS settings (id INTEGER PRIMARY KEY CHECK (id = 1), config TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS command_receipt (
     chat_id INTEGER NOT NULL REFERENCES chat(id), source_id TEXT NOT NULL, PRIMARY KEY (chat_id, source_id)
@@ -57,6 +61,11 @@ CREATE TABLE IF NOT EXISTS wechat_reply (
     UNIQUE (chat_id, source_id)
 );
 CREATE INDEX IF NOT EXISTS pending_wechat_reply ON wechat_reply (account_id, state, chat_name, id);
+CREATE TABLE IF NOT EXISTS wechat_cursor (
+    account_id TEXT NOT NULL, chat_id INTEGER NOT NULL REFERENCES chat(id),
+    wechat_id TEXT NOT NULL, sort_seq INTEGER NOT NULL, started_at INTEGER NOT NULL,
+    PRIMARY KEY (account_id, chat_id)
+);
 """
 
 REPLY_RECEIPTS = {"queued": "待发送 · 请打开对应微信会话", "sending": "回执待核对",
@@ -170,6 +179,8 @@ class Ledger:
                     raise RuleError("已有流水的会话不能改绑其他微信会话，请新建一项")
                 db.execute("""UPDATE chat SET name=?, kind=?, region=?, enabled=?, wechat_id=?, reply=?, operator_id=?
                     WHERE id=?""", (*values, chat_id))
+                if (previous["enabled"], previous["wechat_id"]) != (enabled, wechat_id or None):
+                    db.execute("DELETE FROM wechat_cursor WHERE chat_id=?", (chat_id,))
             except sqlite3.IntegrityError as exc:
                 raise RuleError("该会话名称或微信标识已存在") from exc
             return chat_id
@@ -182,6 +193,27 @@ class Ledger:
         with self.connect() as db:
             row = db.execute("SELECT * FROM chat WHERE id=? AND enabled=1 AND wechat_id=?", (chat_id, expected_id)).fetchone()
             return dict(row) if row else None
+
+    def wechat_cursor(self, account_id, chat_id, wechat_id):
+        with self.connect() as db:
+            row = db.execute("""SELECT sort_seq, started_at FROM wechat_cursor
+                WHERE account_id=? AND chat_id=? AND wechat_id=?""", (account_id, chat_id, wechat_id)).fetchone()
+            return tuple(row) if row else None
+
+    def start_wechat_cursor(self, account_id, chat_id, wechat_id, sort_seq, started_at):
+        with self.connect(write=True) as db:
+            db.execute("""INSERT OR IGNORE INTO wechat_cursor
+                SELECT ?, id, wechat_id, ?, ? FROM chat WHERE id=? AND enabled=1 AND wechat_id=?""",
+                (account_id, sort_seq, started_at, chat_id, wechat_id))
+            row = db.execute("""SELECT sort_seq, started_at FROM wechat_cursor
+                WHERE account_id=? AND chat_id=? AND wechat_id=?""", (account_id, chat_id, wechat_id)).fetchone()
+            return tuple(row) if row else None
+
+    def advance_wechat_cursor(self, account_id, chat_id, wechat_id, previous, sort_seq):
+        with self.connect(write=True) as db:
+            return bool(db.execute("""UPDATE wechat_cursor SET sort_seq=?
+                WHERE account_id=? AND chat_id=? AND wechat_id=? AND sort_seq=? AND started_at=?""",
+                (sort_seq, account_id, chat_id, wechat_id, *previous)).rowcount)
 
     def queue_wechat_query(self, chat_id, expected_id, sender_key, source_id, account_id, command):
         with self.connect(write=True) as db:
@@ -202,6 +234,14 @@ class Ledger:
                 WHERE r.account_id=? AND r.state='queued' AND c.enabled=1 AND c.reply=1
                 AND c.name=r.chat_name AND c.wechat_id=r.wechat_id
                 AND (r.operator_id IS NULL OR c.operator_id=r.operator_id) LIMIT 1""", (account_id,)).fetchone() is not None
+
+    def wechat_reply_counts(self, account_id):
+        with self.connect() as db:
+            counts = dict(db.execute("""SELECT r.state, COUNT(*) FROM wechat_reply r JOIN chat c ON c.id=r.chat_id
+                WHERE r.account_id=? AND r.state IN ('queued', 'sending', 'unknown')
+                AND c.enabled=1 AND c.reply=1 AND c.name=r.chat_name AND c.wechat_id=r.wechat_id
+                AND (r.operator_id IS NULL OR c.operator_id=r.operator_id) GROUP BY r.state""", (account_id,)))
+        return counts.get("queued", 0), counts.get("unknown", 0) + counts.get("sending", 0)
 
     def claim_wechat_reply(self, account_id, chat_name, wechat_id):
         with self.connect(write=True) as db:
@@ -329,6 +369,22 @@ class Ledger:
                 raise RuleError("该期已录入不同的结果，请核对来源")
             db.execute("INSERT INTO draw VALUES (?, ?, ?, ?, ?)", (period_id, dumps(numbers), draw_date, source, now()))
             db.execute("UPDATE period SET open=0, draw_date=? WHERE id=?", (draw_date, period_id))
+            db.execute("DELETE FROM draw_check WHERE period_id=?", (period_id,))
+
+    def current_draw_target(self, region, today):
+        with self.connect() as db:
+            row = db.execute("""SELECT p.id, p.issue, p.draw_date, d.period_id AS has_draw
+                FROM period p LEFT JOIN draw d ON p.id=d.period_id
+                WHERE p.region=? ORDER BY p.open DESC, p.id DESC LIMIT 1""", (region,)).fetchone()
+            if row is None or row["has_draw"] is not None or (row["draw_date"] and row["draw_date"] > today):
+                return None
+            return dict(row)
+
+    def record_draw_problem(self, period_id, problem):
+        with self.connect(write=True) as db:
+            db.execute("""INSERT OR REPLACE INTO draw_check
+                SELECT id, ?, ? FROM period WHERE id=? AND NOT EXISTS (SELECT 1 FROM draw WHERE period_id=?)""",
+                (now(), problem, period_id, period_id))
 
     def overview(self, period_id=None, chat_id=None):
         with self.connect() as db:
@@ -346,6 +402,8 @@ class Ledger:
             pending = [dict(row) for row in db.execute("""SELECT m.*, c.name FROM message m JOIN chat c ON m.chat_id=c.id
                 WHERE m.status='review' AND (? IS NULL OR m.chat_id=?) ORDER BY m.id DESC LIMIT 100""", (chat_id, chat_id))]
             selected_draw = db.execute("SELECT * FROM draw WHERE period_id=?", (current["id"],)).fetchone() if current else None
+            draw_check = db.execute("SELECT checked_at, problem FROM draw_check WHERE period_id=?",
+                                    (current["id"],)).fetchone() if current and not selected_draw else None
             config = self._config(db)
 
         orders = [_as_order(row) for row in all_orders]
@@ -355,7 +413,8 @@ class Ledger:
         results = settle(orders, draw["numbers"]) if draw else None
         return {
             "regions": REGIONS, "periods": periods, "period": current, "chats": chats,
-            "pending": pending, "draw": draw, "settlement": results, "risk": _number_risk(orders),
+            "pending": pending, "draw": draw, "draw_check": dict(draw_check) if draw_check else None,
+            "settlement": results, "risk": _number_risk(orders),
             "total": fmt(sum(dec(row["amount"]) for row in all_orders)),
             "orders": [{k: o[k] for k in ("id", "message_id", "body", "corrected", "client_name", "name", "amount", "items", "received_at", "receipt")} for o in orders],
             "rates": [{"id": r["id"], "name": r["name"], "odds": config["params"][r["id"]]["odds"],

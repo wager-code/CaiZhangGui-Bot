@@ -7,6 +7,7 @@ import sys
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from threading import Event, Thread
 from urllib.parse import parse_qs, urlsplit
 from uuid import UUID
 
@@ -17,6 +18,7 @@ from engine import RuleError
 from sixcount_draws import fetch_draw, source_status
 from sixcount_ledger import DEFAULT_DB, Ledger, dumps
 from sixcount_report import report_pages
+from tools.draw_sync import watch_draw
 
 FILES = {
     "/": ("dashboard.html", "text/html"),
@@ -37,8 +39,9 @@ def identifier(value, optional=False):
 
 
 class DashboardServer(ThreadingHTTPServer):
-    def __init__(self, port, ledger):
+    def __init__(self, port, ledger, auto_draw=False):
         self.ledger = ledger
+        self.auto_draw = auto_draw
         super().__init__(("127.0.0.1", port), DashboardHandler)
 
 
@@ -86,7 +89,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 if target.path == "/api/report":
                     self.send_json(HTTPStatus.OK, {"pages": list(report_pages(data))})
                 else:
-                    self.send_json(HTTPStatus.OK, data | {"sources": source_status()})
+                    self.send_json(HTTPStatus.OK, data | {"sources": source_status(), "auto_draw": self.server.auto_draw})
             except RuleError as exc:
                 self.send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
         else:
@@ -156,17 +159,27 @@ def main():
     workspace.add_argument("--db", type=Path)
     workspace.add_argument("--demo", action="store_true", help="仅使用独立的演示账本")
     parser.add_argument("--port", type=int, default=8765)
+    parser.add_argument("--auto-draw", action="store_true", help="每两分钟检查当前新澳和香港期号的开奖结果")
     args = parser.parse_args()
     ledger = Ledger(DEFAULT_DB.with_name("demo.sqlite3") if args.demo else args.db or DEFAULT_DB)
     if args.demo:
         from demo_data import seed
         seed(ledger)
-    with DashboardServer(args.port, ledger) as server:
+    run_dashboard(DashboardServer(args.port, ledger, args.auto_draw and not args.demo))
+
+
+def run_dashboard(server):
+    with server:
+        stop = Event()
+        if server.auto_draw:
+            Thread(target=watch_draw, args=(server.ledger, stop), name="sixcount-draw", daemon=True).start()
         print(f"SixCount http://127.0.0.1:{server.server_port}", flush=True)
         try:
             server.serve_forever()
         except KeyboardInterrupt:
             pass
+        finally:
+            stop.set()
 
 
 if __name__ == "__main__":

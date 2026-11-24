@@ -6,9 +6,11 @@ import logging
 import re
 import sys
 import time
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from tempfile import TemporaryDirectory, gettempdir
+from threading import Event, Thread
+from types import SimpleNamespace
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "src"), str(ROOT)]
@@ -17,9 +19,10 @@ from engine import RuleError, dec, fmt
 from sixcount_ledger import DEFAULT_DB, REGIONS, Ledger
 from sixcount_report import report_font, report_images
 from tools.wechat_desktop import ForegroundChat
-from tools.wechat_tray import ListenerHealth, WindowsTray
+from tools.wechat_tray import ListenerHealth, WindowsTray, wechat_process
 
 COMMANDS = {"报表", "总结", "图片总结"}
+WECHAT_PAGE_SIZE = 200
 
 
 def report_lines(data, command):
@@ -86,7 +89,8 @@ def callback(ledger, binding, start_time, *, reply_account=None, health=None):
         if not sender:
             return
         text = message_text(msg, is_group=binding["kind"] == "group")
-        event = f"wechat:{seq}:{local_id}"
+        shard = getattr(msg, "shard", "")
+        event = f"wechat:{seq}:{local_id}" + (f":{shard}" if shard else "")
         if text in COMMANDS:
             if reply_account:
                 ledger.queue_wechat_query(room_id, expected, sender, event, reply_account, text)
@@ -101,10 +105,80 @@ def callback(ledger, binding, start_time, *, reply_account=None, health=None):
             respond(msg, chat)
         except RuleError as exc:
             logging.warning("会话 %s 的消息未提交：%s", room_id, exc)
-        except Exception:
-            logging.exception("会话 %s 的连接器处理失败", room_id)
 
     return receive
+
+
+def poll_conversation(db, ledger, room, account_id, *, reply=False, health=None):
+    current = ledger.chat_binding(room["id"], room["wechat_id"])
+    if not current:
+        return
+    room = current
+    scope = (account_id, room["id"], room["wechat_id"])
+    cursor = ledger.wechat_cursor(*scope)
+    if cursor is None:
+        start = int(time.time())
+        recent = db.get_messages(room["wechat_id"], limit=1)
+        cursor = ledger.start_wechat_cursor(*scope, recent[0]["sort_seq"] if recent else 0, start)
+        if cursor is None:
+            return
+
+    # The SDK reads strictly after a sequence number. Keep any possibly
+    # incomplete final sequence for the next page, including across shards.
+    limit = WECHAT_PAGE_SIZE + 1
+    while True:
+        rows = db.get_new_messages(room["wechat_id"], since_seq=cursor[0], limit=limit)
+        if len(rows) < limit:
+            break
+        complete = [row for row in rows if row["sort_seq"] < rows[-1]["sort_seq"]]
+        if complete:
+            rows = complete
+            break
+        if limit >= 1601:
+            raise RuntimeError("同序号的微信消息过多，读取进度已保留")
+        limit = min(1601, (limit - 1) * 2 + 1)
+    if not rows:
+        return
+
+    receive = callback(ledger, room, cursor[1], reply_account=account_id if reply else None, health=health)
+    chat = SimpleNamespace(who=room["name"], _wxid=room["wechat_id"])
+    display_names = None
+    for row in rows:
+        sender = row.get("sender_username")
+        if not sender or sender == account_id or row["type"] == "系统消息":
+            continue
+        if display_names is None and row["type"] == "文本":
+            display_names = db.nickname_map()
+        msg = SimpleNamespace(
+            attr="friend", type="text" if row["type"] == "文本" else "other",
+            sender=(display_names or {}).get(sender) or sender, sender_wxid=sender,
+            content=row["content"], create_time=row["create_time"],
+            sort_seq=row["sort_seq"], local_id=row["local_id"], shard=row.get("shard", ""),
+        )
+        receive(msg, chat)
+    ledger.advance_wechat_cursor(*scope, cursor, rows[-1]["sort_seq"])
+
+
+def receive_loop(db, ledger, bindings, account_id, reply, health, stop, reopen):
+    failures = set()
+    failed_rounds = 0
+    while not stop.is_set():
+        for room in bindings:
+            if stop.is_set():
+                return
+            key = room["wechat_id"]
+            try:
+                health.poll(key, lambda: poll_conversation(db, ledger, room, account_id, reply=reply, health=health))
+                failures.discard(key)
+            except Exception:
+                if key not in failures:
+                    logging.exception("微信会话 %s 收录失败，将从上次进度重试", room["id"])
+                    failures.add(key)
+        failed_rounds = failed_rounds + 1 if len(failures) == len(bindings) else 0
+        if failed_rounds == 3:
+            reopen.set()
+            return
+        stop.wait(1)
 
 
 def dispatch_one(ledger, account_id, desktop):
@@ -172,16 +246,15 @@ def account_sender_lock(account_id):
             msvcrt.locking(lock.fileno(), msvcrt.LK_UNLCK, 1)
 
 
-def main():
+def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--db", type=Path, default=DEFAULT_DB)
     parser.add_argument("--reply", action="store_true", help="保存待回执，打开对应微信会话时发送")
     parser.add_argument("--resolve", metavar="会话名称", help="查找指定会话并显示其微信标识，不发送")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     if sys.platform != "win32":
         parser.error("微信桌面连接器需要 Windows")
     try:
-        from wechatauto import WeChat
         from wechatauto.db import WeChatDB
         if args.reply:
             report_font(22)
@@ -202,54 +275,67 @@ def main():
 
     health = ListenerHealth(room["wechat_id"] for room in bindings)
 
-    class ObservedDB(WeChatDB):
-        def get_new_messages(self, user, since_seq=0, limit=200):
-            read = super().get_new_messages
-            return health.poll(user, lambda: read(user, since_seq=since_seq, limit=limit))
-
-    db = ObservedDB()
-    # The library's listener uses WeChatDB only. Supplying a GUI placeholder
-    # keeps the receiver independent of whether the main window exists.
-    wx = WeChat(db=db, gui=object())
-
-    def listen(account_id=None):
-        started = int(time.time())
-        for room in bindings:
-            expected = room["wechat_id"]
-            if resolve_conversation(db, room["name"]) != expected:
-                raise RuleError(f"会话 {room['id']} 的微信标识与配置不一致")
-            receiver = callback(ledger, room, started, reply_account=account_id, health=health)
-            subscribed = wx.AddListenChat(nickname=room["name"], callback=receiver)
-            if not subscribed or getattr(subscribed, "_wxid", None) != expected:
-                raise RuleError(f"会话 {room['id']} 未找到或绑定不匹配")
-        health.ready()
-        print(f"SixCount 已绑定 {len(bindings)} 个会话。可在 Windows 右下角查看连接器状态。Ctrl+C 停止。", flush=True)
-
     try:
-        account_id = db.get_self_info().get("username")
-        if not account_id:
-            raise RuleError("无法确认当前微信账号")
-        with account_sender_lock(account_id), WindowsTray(health):
-            try:
-                if args.reply:
-                    desktop = ForegroundChat(db, account_id, resolve_conversation)
-                    ledger.recover_wechat_replies(account_id)
-                    listen(account_id)
-                    while True:
-                        try:
-                            dispatch_one(ledger, account_id, desktop)
-                        except Exception:
-                            logging.exception("微信待发消息无法确认")
-                        time.sleep(1)
-                else:
-                    listen()
-                    wx.KeepRunning()
-            finally:
-                wx.StopListening(True)
+        with WindowsTray(health):
+            run_connector(WeChatDB, ledger, bindings, args.reply, health)
     except (RuleError, ImportError) as exc:
         parser.error(str(exc))
     except KeyboardInterrupt:
         pass
+
+
+def run_connector(open_db, ledger, bindings, reply, health):
+    account_id = None
+    warning = None
+    with ExitStack() as account_lock:
+        while True:
+            process = wechat_process()
+            if process is None:
+                time.sleep(2)
+                continue
+            try:
+                db = open_db()
+                current = db.get_self_info().get("username")
+                if not current or (account_id and current != account_id):
+                    raise RuleError("请登录连接器原先绑定的微信账号")
+                for room in bindings:
+                    if ledger.chat_binding(room["id"], room["wechat_id"]) and resolve_conversation(db, room["name"]) != room["wechat_id"]:
+                        raise RuleError(f"会话 {room['id']} 的微信标识与配置不一致")
+            except (RuleError, OSError, RuntimeError) as exc:
+                health.reconnect("微信连接待恢复")
+                if str(exc) != warning:
+                    logging.warning("暂不能监听微信：%s", exc)
+                    warning = str(exc)
+                time.sleep(5)
+                continue
+            if account_id is None:
+                account_lock.enter_context(account_sender_lock(current))
+                account_id = current
+            warning = None
+            desktop = ForegroundChat(db, account_id, resolve_conversation) if reply else None
+            if reply:
+                ledger.recover_wechat_replies(account_id)
+            health.ready()
+            print(f"SixCount 已绑定 {len(bindings)} 个会话。请在 Windows 托盘查看状态。Ctrl+C 停止。", flush=True)
+            stop, reopen = Event(), Event()
+            receiver = Thread(target=receive_loop, args=(db, ledger, bindings, account_id, reply, health, stop, reopen),
+                              name="sixcount-wechat-receiver")
+            receiver.start()
+            try:
+                while not reopen.is_set() and wechat_process() == process:
+                    if desktop is not None:
+                        try:
+                            dispatch_one(ledger, account_id, desktop)
+                            health.replies(*ledger.wechat_reply_counts(account_id))
+                        except Exception:
+                            logging.exception("微信待发消息无法确认")
+                    time.sleep(1)
+            finally:
+                stop.set()
+                receiver.join()
+                health.reconnect("微信连接待恢复" if reopen.is_set() else None)
+            if reopen.is_set():
+                time.sleep(5)
 
 
 if __name__ == "__main__":

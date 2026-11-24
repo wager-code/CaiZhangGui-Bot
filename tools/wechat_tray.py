@@ -2,6 +2,7 @@
 
 import logging
 import time
+from functools import lru_cache
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Event, Lock, Thread
@@ -17,11 +18,27 @@ class ListenerHealth:
         self._last_read = self._last_message = None
         self._started = time.monotonic()
         self._ready = False
+        self._connection_error = None
+        self._replies = None
         self._lock = Lock()
 
     def ready(self):
         with self._lock:
             self._ready = True
+            self._connection_error = None
+
+    def reconnect(self, problem=None):
+        with self._lock:
+            self._ready = False
+            self._connection_error = problem
+            self._started = time.monotonic()
+            self._errors.clear()
+            for key in self._reads:
+                self._reads[key] = None
+
+    def replies(self, queued, uncertain):
+        with self._lock:
+            self._replies = (queued, uncertain)
 
     def poll(self, conversation_id, read):
         try:
@@ -48,6 +65,8 @@ class ListenerHealth:
             fresh = all(read is not None and now - read < POLL_TIMEOUT for read in self._reads.values())
             if not client_running:
                 color, label = "red", "电脑微信未运行"
+            elif self._connection_error:
+                color, label = "red", self._connection_error
             elif self._errors:
                 color, label = "red", "读库出错"
             elif self._ready and fresh:
@@ -56,9 +75,36 @@ class ListenerHealth:
                 color, label = "amber", "正在检查监听"
             else:
                 color, label = "red", "监听读库超时"
-            return color, (f"SixCount · {label}\n"
-                           f"读库 {display_time(self._last_read)}\n"
-                           f"收消息 {display_time(self._last_message)}")
+            tooltip = (f"SixCount · {label}\n"
+                       f"读库 {display_time(self._last_read)}\n"
+                       f"收消息 {display_time(self._last_message)}")
+            if self._replies is not None:
+                queued, uncertain = self._replies
+                tooltip += f"\n待发 {queued} · 核对 {uncertain}"
+            return color, tooltip
+
+
+@lru_cache(maxsize=1)
+def windows_user():
+    import psutil
+
+    return psutil.Process().username().casefold()
+
+
+def wechat_process():
+    import psutil
+
+    user = windows_user()
+    processes = []
+    for process in psutil.process_iter(["name"]):
+        if (process.info["name"] or "").casefold() != "weixin.exe":
+            continue
+        try:
+            if process.username().casefold() == user:
+                processes.append((process.create_time(), process.pid))
+        except psutil.Error:
+            continue
+    return min(processes, default=None)
 
 
 def display_time(timestamp):
@@ -100,7 +146,6 @@ class WindowsTray:
             logging.exception("无法显示 SixCount 的 Windows 托盘状态")
 
     def _show(self, directory):
-        import psutil
         import pywintypes
         import win32api
         import win32con
@@ -136,16 +181,10 @@ class WindowsTray:
             # Explorer broadcasts TaskbarCreated to top-level windows.
             window = win32gui.CreateWindow(atom, "SixCount", 0, 0, 0, 0, 0, 0, 0, instance, None)
             identity = (window, 1)
-            user = psutil.Process().username().casefold()
             warned = False
             while not self._stop.is_set():
                 win32gui.PumpWaitingMessages()
-                running = any(
-                    (process.info["name"] or "").casefold() == "weixin.exe"
-                    and (process.info["username"] or "").casefold() == user
-                    for process in psutil.process_iter(["name", "username"])
-                )
-                status = self._health.status(running)
+                status = self._health.status(wechat_process() is not None)
                 if status != current:
                     color, tooltip = status
                     command = win32gui.NIM_ADD if current is None else win32gui.NIM_MODIFY
