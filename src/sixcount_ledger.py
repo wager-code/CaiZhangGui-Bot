@@ -70,6 +70,7 @@ CREATE TABLE IF NOT EXISTS wechat_cursor (
 
 REPLY_RECEIPTS = {"queued": "待发送 · 请打开对应微信会话", "sending": "回执待核对",
                   "sent": "回执已确认", "unknown": "回执待核对"}
+ORDER_REPLY_PREFIX = "收单 + "
 
 
 def now():
@@ -257,9 +258,11 @@ class Ledger:
             db.execute("UPDATE wechat_reply SET state='sending' WHERE id=?", (row["id"],))
             if row["message_id"] is not None:
                 db.execute("UPDATE message SET receipt=? WHERE id=?", (REPLY_RECEIPTS["sending"], row["message_id"]))
-                legacy_prefix = f"已入账 #{row['message_id']} · "
-                if job["kind"] == "text" and job["content"].startswith(legacy_prefix):
-                    job["content"] = f"已录入：{job['content'][len(legacy_prefix):]}"
+                if job["kind"] == "text":
+                    content = job["content"]
+                    amount = content.removeprefix(f"已入账 #{row['message_id']} · ").removeprefix("已录入：")
+                    if amount != content:
+                        job["content"] = ORDER_REPLY_PREFIX + amount
             return job
 
     def finish_wechat_reply(self, job, state):
@@ -339,7 +342,7 @@ class Ledger:
             db.executemany("INSERT INTO entry VALUES (NULL, ?, ?, ?, ?, ?)", scopes)
             db.execute("UPDATE message SET status='posted', reason=NULL WHERE id=?", (message_id,))
             if reply_account and expected_wechat_id and chat["reply"]:
-                response = f"已录入：{parsed['total']}"
+                response = ORDER_REPLY_PREFIX + parsed["total"]
                 db.execute("""INSERT INTO wechat_reply
                     (chat_id, source_id, account_id, wechat_id, chat_name, message_id, kind, content)
                     VALUES (?, ?, ?, ?, ?, ?, 'text', ?)""",
