@@ -1,0 +1,19 @@
+{
+  "checked_date": "2026-11-24",
+  "status": "passed",
+  "scope": "imported pure parser and synthetic knowledge only",
+  "source_files_hash_checked": 19,
+  "seed_entries": 168,
+  "configuration_variants": 56,
+  "original_normalized_comparisons": 9408,
+  "independent_expected_case_checks": 65,
+  "accepted_comparisons": 9308,
+  "matching_rejection_comparisons": 100,
+  "region_duplicate_group_checks": 3,
+  "explicit_rejections": 5,
+  "paid_ai_called": false,
+  "wechat_tested": false,
+  "real_ledger_accessed": false,
+  "app_implemented": false,
+  "notes": "Historical observations remain unchanged. Current results use imported source, not original app runtime."
+}

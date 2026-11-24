@@ -1,0 +1,648 @@
+﻿{
+  "project": "财掌柜",
+  "source_software": "财富通",
+  "date": "2026-11-05",
+  "entries": [
+    {
+      "settings_id": "std",
+      "name": "散码/特码",
+      "pool": "standard",
+      "amount_object": "号码",
+      "win_scope": "第7号",
+      "win_condition": "号码等于特码",
+      "source": "reference/财富通/web/js/components/detail_check.js:1252",
+      "default_odds": 47.0,
+      "default_rebate_percent": 4.0,
+      "database_saved_odds": null,
+      "saved_type_code": null,
+      "issues": [],
+      "status": "原页面静态代码证据；不是财掌柜运行能力"
+    },
+    {
+      "settings_id": "pt_std",
+      "name": "平特一肖",
+      "pool": "pingte",
+      "amount_object": "生肖",
+      "win_scope": "全7号",
+      "win_condition": "任一开奖号生肖等于所选生肖",
+      "source": "reference/财富通/web/js/components/detail_check.js:1284",
+      "default_odds": 2.0,
+      "default_rebate_percent": 4.0,
+      "database_saved_odds": null,
+      "saved_type_code": null,
+      "issues": [
+        "本命肖不同赔率键"
+      ],
+      "status": "原页面静态代码证据；不是财掌柜运行能力"
+    },
+    {
+      "settings_id": "pt_spec",
+      "name": "平特本命肖",
+      "pool": "pingte",
+      "amount_object": "生肖",
+      "win_scope": "全7号",
+      "win_condition": "任一开奖号生肖等于所选生肖",
+      "source": "reference/财富通/web/js/components/detail_check.js:1284",
+      "default_odds": 1.8,
+      "default_rebate_percent": 4.0,
+      "database_saved_odds": null,
+      "saved_type_code": null,
+      "issues": [
+        "本命肖不同赔率键"
+      ],
+      "status": "原页面静态代码证据；不是财掌柜运行能力"
+    },
+    {
+      "settings_id": "tx_std",
+      "name": "特肖",
+      "pool": "texiao",
+      "amount_object": "生肖",
+      "win_scope": "第7号",
+      "win_condition": "特码生肖等于所选生肖",
+      "source": "reference/财富通/web/js/components/detail_check.js:1267",
+      "default_odds": 11.0,
+      "default_rebate_percent": 4.0,
+      "database_saved_odds": null,
+      "saved_type_code": null,
+      "issues": [
+        "本命肖不同赔率键"
+      ],
+      "status": "原页面静态代码证据；不是财掌柜运行能力"
+    },
+    {
+      "settings_id": "tx_spec",
+      "name": "特本命肖",
+      "pool": "texiao",
+      "amount_object": "生肖",
+      "win_scope": "第7号",
+      "win_condition": "特码生肖等于所选生肖",
+      "source": "reference/财富通/web/js/components/detail_check.js:1267",
+      "default_odds": 9.0,
+      "default_rebate_percent": 4.0,
+      "database_saved_odds": null,
+      "saved_type_code": null,
+      "issues": [
+        "本命肖不同赔率键"
+      ],
+      "status": "原页面静态代码证据；不是财掌柜运行能力"
+    },
+    {
+      "settings_id": "tail",
+      "name": "平尾/尾数",
+      "pool": "complex",
+      "amount_object": "尾数",
+      "win_scope": "全7号",
+      "win_condition": "任一开奖号个位等于所选尾数；tail0固定0",
+      "source": "reference/财富通/web/js/pages/complex.js:190",
+      "default_odds": 1.8,
+      "default_rebate_percent": 4.0,
+      "database_saved_odds": 1.8,
+      "saved_type_code": "tail",
+      "issues": [],
+      "status": "原页面静态代码证据；不是财掌柜运行能力"
+    },
+    {
+      "settings_id": "tail0",
+      "name": "平特0尾",
+      "pool": "complex",
+      "amount_object": "尾数",
+      "win_scope": "全7号",
+      "win_condition": "任一开奖号个位等于所选尾数；tail0固定0",
+      "source": "reference/财富通/web/js/pages/complex.js:190",
+      "default_odds": 1.8,
+      "default_rebate_percent": 4.0,
+      "database_saved_odds": null,
+      "saved_type_code": null,
+      "issues": [],
+      "status": "原页面静态代码证据；不是财掌柜运行能力"
+    },
+    {
+      "settings_id": "l2",
+      "name": "二连肖",
+      "pool": "complex",
+      "amount_object": "完整生肖组合",
+      "win_scope": "全7号",
+      "win_condition": "所选全部生肖均出现在开奖号生肖集合",
+      "source": "reference/财富通/web/js/pages/complex.js:264",
+      "default_odds": 4.0,
+      "default_rebate_percent": 4.0,
+      "database_saved_odds": 4.5,
+      "saved_type_code": "2link",
+      "issues": [
+        "含本命肖换赔率键",
+        "合法组数依赖解析器"
+      ],
+      "status": "原页面静态代码证据；不是财掌柜运行能力"
+    },
+    {
+      "settings_id": "l2_spec",
+      "name": "二连带本肖",
+      "pool": "complex",
+      "amount_object": "完整生肖组合",
+      "win_scope": "全7号",
+      "win_condition": "所选全部生肖均出现在开奖号生肖集合",
+      "source": "reference/财富通/web/js/pages/complex.js:264",
+      "default_odds": 3.5,
+      "default_rebate_percent": 4.0,
+      "database_saved_odds": 3.5,
+      "saved_type_code": "2link_spec",
+      "issues": [
+        "含本命肖换赔率键",
+        "合法组数依赖解析器"
+      ],
+      "status": "原页面静态代码证据；不是财掌柜运行能力"
+    },
+    {
+      "settings_id": "l3",
+      "name": "三连肖",
+      "pool": "complex",
+      "amount_object": "完整生肖组合",
+      "win_scope": "全7号",
+      "win_condition": "所选全部生肖均出现在开奖号生肖集合",
+      "source": "reference/财富通/web/js/pages/complex.js:264",
+      "default_odds": 10.0,
+      "default_rebate_percent": 4.0,
+      "database_saved_odds": 15.0,
+      "saved_type_code": "3link",
+      "issues": [
+        "含本命肖换赔率键",
+        "合法组数依赖解析器"
+      ],
+      "status": "原页面静态代码证据；不是财掌柜运行能力"
+    },
+    {
+      "settings_id": "l3_spec",
+      "name": "三连带本肖",
+      "pool": "complex",
+      "amount_object": "完整生肖组合",
+      "win_scope": "全7号",
+      "win_condition": "所选全部生肖均出现在开奖号生肖集合",
+      "source": "reference/财富通/web/js/pages/complex.js:264",
+      "default_odds": 8.0,
+      "default_rebate_percent": 4.0,
+      "database_saved_odds": 12.0,
+      "saved_type_code": "3link_spec",
+      "issues": [
+        "含本命肖换赔率键",
+        "合法组数依赖解析器"
+      ],
+      "status": "原页面静态代码证据；不是财掌柜运行能力"
+    },
+    {
+      "settings_id": "l4",
+      "name": "四连肖",
+      "pool": "complex",
+      "amount_object": "完整生肖组合",
+      "win_scope": "全7号",
+      "win_condition": "所选全部生肖均出现在开奖号生肖集合",
+      "source": "reference/财富通/web/js/pages/complex.js:264",
+      "default_odds": 30.0,
+      "default_rebate_percent": 4.0,
+      "database_saved_odds": 45.0,
+      "saved_type_code": "4link",
+      "issues": [
+        "含本命肖换赔率键",
+        "合法组数依赖解析器"
+      ],
+      "status": "原页面静态代码证据；不是财掌柜运行能力"
+    },
+    {
+      "settings_id": "l4_spec",
+      "name": "四连带本肖",
+      "pool": "complex",
+      "amount_object": "完整生肖组合",
+      "win_scope": "全7号",
+      "win_condition": "所选全部生肖均出现在开奖号生肖集合",
+      "source": "reference/财富通/web/js/pages/complex.js:264",
+      "default_odds": 25.0,
+      "default_rebate_percent": 4.0,
+      "database_saved_odds": 35.0,
+      "saved_type_code": "4link_spec",
+      "issues": [
+        "含本命肖换赔率键",
+        "合法组数依赖解析器"
+      ],
+      "status": "原页面静态代码证据；不是财掌柜运行能力"
+    },
+    {
+      "settings_id": "l5",
+      "name": "五连肖",
+      "pool": "complex",
+      "amount_object": "完整生肖组合",
+      "win_scope": "全7号",
+      "win_condition": "所选全部生肖均出现在开奖号生肖集合",
+      "source": "reference/财富通/web/js/pages/complex.js:264",
+      "default_odds": 100.0,
+      "default_rebate_percent": 4.0,
+      "database_saved_odds": 80.0,
+      "saved_type_code": "5link",
+      "issues": [
+        "含本命肖换赔率键",
+        "合法组数依赖解析器"
+      ],
+      "status": "原页面静态代码证据；不是财掌柜运行能力"
+    },
+    {
+      "settings_id": "l5_spec",
+      "name": "五连带本肖",
+      "pool": "complex",
+      "amount_object": "完整生肖组合",
+      "win_scope": "全7号",
+      "win_condition": "所选全部生肖均出现在开奖号生肖集合",
+      "source": "reference/财富通/web/js/pages/complex.js:264",
+      "default_odds": 80.0,
+      "default_rebate_percent": 4.0,
+      "database_saved_odds": 65.0,
+      "saved_type_code": "5link_spec",
+      "issues": [
+        "含本命肖换赔率键",
+        "合法组数依赖解析器"
+      ],
+      "status": "原页面静态代码证据；不是财掌柜运行能力"
+    },
+    {
+      "settings_id": "i2",
+      "name": "二中二",
+      "pool": "complex",
+      "amount_object": "完整数字组合",
+      "win_scope": "前6号",
+      "win_condition": "所选数字全部出现",
+      "source": "reference/财富通/web/js/pages/complex.js:258",
+      "default_odds": 55.0,
+      "default_rebate_percent": 4.0,
+      "database_saved_odds": 55.0,
+      "saved_type_code": "2in2",
+      "issues": [
+        "组合数量和合法性依赖解析器"
+      ],
+      "status": "原页面静态代码证据；不是财掌柜运行能力"
+    },
+    {
+      "settings_id": "i3",
+      "name": "三中三",
+      "pool": "complex",
+      "amount_object": "完整数字组合",
+      "win_scope": "前6号",
+      "win_condition": "所选数字全部出现",
+      "source": "reference/财富通/web/js/pages/complex.js:258",
+      "default_odds": 600.0,
+      "default_rebate_percent": 4.0,
+      "database_saved_odds": 600.0,
+      "saved_type_code": "3in3",
+      "issues": [
+        "组合数量和合法性依赖解析器"
+      ],
+      "status": "原页面静态代码证据；不是财掌柜运行能力"
+    },
+    {
+      "settings_id": "i23",
+      "name": "三中二",
+      "pool": "complex",
+      "amount_object": "完整数字组合",
+      "win_scope": "前6号",
+      "win_condition": "至少中2个",
+      "source": "reference/财富通/web/js/pages/complex.js:258",
+      "default_odds": 20.0,
+      "default_rebate_percent": 4.0,
+      "database_saved_odds": null,
+      "saved_type_code": null,
+      "issues": [
+        "组合数量和合法性依赖解析器"
+      ],
+      "status": "原页面静态代码证据；不是财掌柜运行能力"
+    },
+    {
+      "settings_id": "wave",
+      "name": "波色",
+      "pool": "complex",
+      "amount_object": "波色类别",
+      "win_scope": "第7号",
+      "win_condition": "按特码波色，部分表达还限制单双",
+      "source": "reference/财富通/web/js/pages/complex.js:244",
+      "default_odds": 2.8,
+      "default_rebate_percent": 4.0,
+      "database_saved_odds": null,
+      "saved_type_code": null,
+      "issues": [
+        "波色配置可能动态"
+      ],
+      "status": "原页面静态代码证据；不是财掌柜运行能力"
+    },
+    {
+      "settings_id": "beast",
+      "name": "家禽/野兽",
+      "pool": "complex",
+      "amount_object": "家禽/野兽类别",
+      "win_scope": "第7号",
+      "win_condition": "按特码生肖集合",
+      "source": "reference/财富通/web/js/pages/complex.js:226",
+      "default_odds": 1.95,
+      "default_rebate_percent": 4.0,
+      "database_saved_odds": null,
+      "saved_type_code": null,
+      "issues": [
+        "Q02集合冲突",
+        "Q03的49处理冲突"
+      ],
+      "status": "原页面静态代码证据；不是财掌柜运行能力"
+    },
+    {
+      "settings_id": "bsize",
+      "name": "大小",
+      "pool": "complex",
+      "amount_object": "大小类别",
+      "win_scope": "第7号",
+      "win_condition": "大≥25、小<25",
+      "source": "reference/财富通/web/js/pages/complex.js:236",
+      "default_odds": 1.95,
+      "default_rebate_percent": 4.0,
+      "database_saved_odds": null,
+      "saved_type_code": null,
+      "issues": [
+        "Q01的49处理冲突"
+      ],
+      "status": "原页面静态代码证据；不是财掌柜运行能力"
+    },
+    {
+      "settings_id": "tlink2",
+      "name": "二连尾",
+      "pool": "complex",
+      "amount_object": "完整尾数组合",
+      "win_scope": "全7号",
+      "win_condition": "所选尾数全部出现",
+      "source": "reference/财富通/web/js/pages/complex.js:197",
+      "default_odds": 5.0,
+      "default_rebate_percent": 4.0,
+      "database_saved_odds": null,
+      "saved_type_code": null,
+      "issues": [
+        "组合合法性依赖解析器"
+      ],
+      "status": "原页面静态代码证据；不是财掌柜运行能力"
+    },
+    {
+      "settings_id": "tlink3",
+      "name": "三连尾",
+      "pool": "complex",
+      "amount_object": "完整尾数组合",
+      "win_scope": "全7号",
+      "win_condition": "所选尾数全部出现",
+      "source": "reference/财富通/web/js/pages/complex.js:197",
+      "default_odds": 15.0,
+      "default_rebate_percent": 4.0,
+      "database_saved_odds": null,
+      "saved_type_code": null,
+      "issues": [
+        "组合合法性依赖解析器"
+      ],
+      "status": "原页面静态代码证据；不是财掌柜运行能力"
+    },
+    {
+      "settings_id": "tlink4",
+      "name": "四连尾",
+      "pool": "complex",
+      "amount_object": "完整尾数组合",
+      "win_scope": "全7号",
+      "win_condition": "所选尾数全部出现",
+      "source": "reference/财富通/web/js/pages/complex.js:197",
+      "default_odds": 40.0,
+      "default_rebate_percent": 4.0,
+      "database_saved_odds": null,
+      "saved_type_code": null,
+      "issues": [
+        "组合合法性依赖解析器"
+      ],
+      "status": "原页面静态代码证据；不是财掌柜运行能力"
+    },
+    {
+      "settings_id": "tlink5",
+      "name": "五连尾",
+      "pool": "complex",
+      "amount_object": "完整尾数组合",
+      "win_scope": "全7号",
+      "win_condition": "所选尾数全部出现",
+      "source": "reference/财富通/web/js/pages/complex.js:197",
+      "default_odds": 100.0,
+      "default_rebate_percent": 4.0,
+      "database_saved_odds": null,
+      "saved_type_code": null,
+      "issues": [
+        "组合合法性依赖解析器"
+      ],
+      "status": "原页面静态代码证据；不是财掌柜运行能力"
+    },
+    {
+      "settings_id": "pnum",
+      "name": "平码",
+      "pool": "complex",
+      "amount_object": "号码",
+      "win_scope": "前6号",
+      "win_condition": "所选数字出现在正码中",
+      "source": "reference/财富通/web/js/pages/complex.js:204",
+      "default_odds": 7.5,
+      "default_rebate_percent": 4.0,
+      "database_saved_odds": null,
+      "saved_type_code": null,
+      "issues": [],
+      "status": "原页面静态代码证据；不是财掌柜运行能力"
+    },
+    {
+      "settings_id": "nhit5",
+      "name": "5不中",
+      "pool": "complex",
+      "amount_object": "完整号码组合",
+      "win_scope": "全7号",
+      "win_condition": "所选号全部未出现",
+      "source": "reference/财富通/web/js/pages/complex.js:207",
+      "default_odds": 2.2,
+      "default_rebate_percent": 4.0,
+      "database_saved_odds": null,
+      "saved_type_code": null,
+      "issues": [
+        "组合合法性依赖解析器"
+      ],
+      "status": "原页面静态代码证据；不是财掌柜运行能力"
+    },
+    {
+      "settings_id": "nhit6",
+      "name": "6不中",
+      "pool": "complex",
+      "amount_object": "完整号码组合",
+      "win_scope": "全7号",
+      "win_condition": "所选号全部未出现",
+      "source": "reference/财富通/web/js/pages/complex.js:207",
+      "default_odds": 2.5,
+      "default_rebate_percent": 4.0,
+      "database_saved_odds": null,
+      "saved_type_code": null,
+      "issues": [
+        "组合合法性依赖解析器"
+      ],
+      "status": "原页面静态代码证据；不是财掌柜运行能力"
+    },
+    {
+      "settings_id": "nhit7",
+      "name": "7不中",
+      "pool": "complex",
+      "amount_object": "完整号码组合",
+      "win_scope": "全7号",
+      "win_condition": "所选号全部未出现",
+      "source": "reference/财富通/web/js/pages/complex.js:207",
+      "default_odds": 3.0,
+      "default_rebate_percent": 4.0,
+      "database_saved_odds": null,
+      "saved_type_code": null,
+      "issues": [
+        "组合合法性依赖解析器"
+      ],
+      "status": "原页面静态代码证据；不是财掌柜运行能力"
+    },
+    {
+      "settings_id": "nhit8",
+      "name": "8不中",
+      "pool": "complex",
+      "amount_object": "完整号码组合",
+      "win_scope": "全7号",
+      "win_condition": "所选号全部未出现",
+      "source": "reference/财富通/web/js/pages/complex.js:207",
+      "default_odds": 3.8,
+      "default_rebate_percent": 4.0,
+      "database_saved_odds": null,
+      "saved_type_code": null,
+      "issues": [
+        "组合合法性依赖解析器"
+      ],
+      "status": "原页面静态代码证据；不是财掌柜运行能力"
+    },
+    {
+      "settings_id": "nhit9",
+      "name": "9不中",
+      "pool": "complex",
+      "amount_object": "完整号码组合",
+      "win_scope": "全7号",
+      "win_condition": "所选号全部未出现",
+      "source": "reference/财富通/web/js/pages/complex.js:207",
+      "default_odds": 4.5,
+      "default_rebate_percent": 4.0,
+      "database_saved_odds": null,
+      "saved_type_code": null,
+      "issues": [
+        "组合合法性依赖解析器"
+      ],
+      "status": "原页面静态代码证据；不是财掌柜运行能力"
+    },
+    {
+      "settings_id": "nhit10",
+      "name": "10不中",
+      "pool": "complex",
+      "amount_object": "完整号码组合",
+      "win_scope": "全7号",
+      "win_condition": "所选号全部未出现",
+      "source": "reference/财富通/web/js/pages/complex.js:207",
+      "default_odds": 5.5,
+      "default_rebate_percent": 4.0,
+      "database_saved_odds": null,
+      "saved_type_code": null,
+      "issues": [
+        "组合合法性依赖解析器"
+      ],
+      "status": "原页面静态代码证据；不是财掌柜运行能力"
+    },
+    {
+      "settings_id": "nhit11",
+      "name": "11不中",
+      "pool": "complex",
+      "amount_object": "完整号码组合",
+      "win_scope": "全7号",
+      "win_condition": "所选号全部未出现",
+      "source": "reference/财富通/web/js/pages/complex.js:207",
+      "default_odds": 7.0,
+      "default_rebate_percent": 4.0,
+      "database_saved_odds": null,
+      "saved_type_code": null,
+      "issues": [
+        "组合合法性依赖解析器"
+      ],
+      "status": "原页面静态代码证据；不是财掌柜运行能力"
+    },
+    {
+      "settings_id": "nhit12",
+      "name": "12不中",
+      "pool": "complex",
+      "amount_object": "完整号码组合",
+      "win_scope": "全7号",
+      "win_condition": "所选号全部未出现",
+      "source": "reference/财富通/web/js/pages/complex.js:207",
+      "default_odds": 9.0,
+      "default_rebate_percent": 4.0,
+      "database_saved_odds": null,
+      "saved_type_code": null,
+      "issues": [
+        "组合合法性依赖解析器"
+      ],
+      "status": "原页面静态代码证据；不是财掌柜运行能力"
+    },
+    {
+      "settings_id": "szod4",
+      "name": "四肖",
+      "pool": "complex",
+      "amount_object": "生肖集合",
+      "win_scope": "第7号",
+      "win_condition": "特码生肖属于所选集合，不是全部生肖都出现",
+      "source": "reference/财富通/web/js/pages/complex.js:213",
+      "default_odds": 1.9,
+      "default_rebate_percent": 4.0,
+      "database_saved_odds": null,
+      "saved_type_code": null,
+      "issues": [],
+      "status": "原页面静态代码证据；不是财掌柜运行能力"
+    },
+    {
+      "settings_id": "szod5",
+      "name": "五肖",
+      "pool": "complex",
+      "amount_object": "生肖集合",
+      "win_scope": "第7号",
+      "win_condition": "特码生肖属于所选集合，不是全部生肖都出现",
+      "source": "reference/财富通/web/js/pages/complex.js:213",
+      "default_odds": 1.9,
+      "default_rebate_percent": 4.0,
+      "database_saved_odds": null,
+      "saved_type_code": null,
+      "issues": [],
+      "status": "原页面静态代码证据；不是财掌柜运行能力"
+    },
+    {
+      "settings_id": "szod",
+      "name": "六肖",
+      "pool": "complex",
+      "amount_object": "生肖集合",
+      "win_scope": "第7号",
+      "win_condition": "特码生肖属于所选集合，不是全部生肖都出现",
+      "source": "reference/财富通/web/js/pages/complex.js:213",
+      "default_odds": 1.9,
+      "default_rebate_percent": 4.0,
+      "database_saved_odds": null,
+      "saved_type_code": null,
+      "issues": [],
+      "status": "原页面静态代码证据；不是财掌柜运行能力"
+    },
+    {
+      "settings_id": "oeven",
+      "name": "单双",
+      "pool": "complex",
+      "amount_object": "单双类别",
+      "win_scope": "第7号",
+      "win_condition": "按特码奇偶",
+      "source": "reference/财富通/web/js/pages/complex.js:218",
+      "default_odds": 1.95,
+      "default_rebate_percent": 4.0,
+      "database_saved_odds": null,
+      "saved_type_code": null,
+      "issues": [
+        "Q01的49处理冲突"
+      ],
+      "status": "原页面静态代码证据；不是财掌柜运行能力"
+    }
+  ]
+}

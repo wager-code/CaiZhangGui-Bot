@@ -1,0 +1,150 @@
+{
+  "schema": 1,
+  "imported_date": "2026-11-24",
+  "source_project": "财掌柜",
+  "source_client_version": "0.5.68",
+  "source_kind": "local-working-source-snapshot-not-a-git-commit",
+  "scope": "allowlisted parsing core, synthetic cases, historical rule docs; no real messages or runtime data",
+  "files": [
+    {
+      "source": "src/engine.py",
+      "target": "src/engine.py",
+      "source_sha256": "0bc72be9f349a7a3750c62312e86b3347f2db07b9564e963308f2b3ee3f8115b",
+      "bytes": 33851,
+      "mode": "byte-identical"
+    },
+    {
+      "source": "src/input_compat.py",
+      "target": "src/input_compat.py",
+      "source_sha256": "892b06cd61bb7bc6cff6e183e1805e1021dd3780d7ebd8667fbb669591dc23d4",
+      "bytes": 7953,
+      "mode": "byte-identical"
+    },
+    {
+      "source": "src/original_text_formats.py",
+      "target": "src/original_text_formats.py",
+      "source_sha256": "6444c2d7cc3c26af273948feefb897fcd174eea7cf2f25460b7ffecf2d714f8f",
+      "bytes": 5455,
+      "mode": "byte-identical"
+    },
+    {
+      "source": "src/recognition_review.py",
+      "target": "src/recognition_review.py",
+      "source_sha256": "a41024678a49f2ee0d49f788cabf13d350881a2d0cc47a7649456349d8ac9109",
+      "bytes": 4901,
+      "mode": "byte-identical"
+    },
+    {
+      "source": "src/number_categories.py",
+      "target": "src/number_categories.py",
+      "source_sha256": "a128455dcc738804fcb39c297d050dd9e8762ad27bcc5c43ebf38352ab05551a",
+      "bytes": 3242,
+      "mode": "byte-identical"
+    },
+    {
+      "source": "data/财富通38项原始设置.csv",
+      "target": "data/财富通38项原始设置.csv",
+      "source_sha256": "417637a2052170adf215649f704177bd43b7f66e09f9da3ffdc24d49d153fb32",
+      "bytes": 4567,
+      "mode": "byte-identical"
+    },
+    {
+      "source": "data/玩法索引.json",
+      "target": "data/玩法索引.json",
+      "source_sha256": "7dc2dd49f388b12a0f252dce1fa800265e64d6a8c2d4e1c9948ae0db5d8ddc08",
+      "bytes": 21798,
+      "mode": "byte-identical"
+    },
+    {
+      "source": "knowledge/recognition/样例.json",
+      "target": "knowledge/recognition/样例.json",
+      "source_sha256": "52ab1614e5e4e60e7c8184b024641d7ffd37761174bef91a75e5f91ae30ef319",
+      "bytes": 90244,
+      "mode": "byte-identical"
+    },
+    {
+      "source": "knowledge/recognition/补测样例.json",
+      "target": "knowledge/recognition/补测样例.json",
+      "source_sha256": "12dfef410372b942411a7d2e01d76e79288601badbcde93f7fde9008d734b7d4",
+      "bytes": 46434,
+      "mode": "byte-identical"
+    },
+    {
+      "source": "knowledge/recognition/分类案例.json",
+      "target": "knowledge/recognition/分类案例.json",
+      "source_sha256": "43725aca4ebd95b93aca56d201160b07314c56c7118b132218710f4d9d319ced",
+      "bytes": 18737,
+      "mode": "byte-identical"
+    },
+    {
+      "source": "knowledge/recognition/用户确认玩法案例.json",
+      "target": "knowledge/recognition/用户确认玩法案例.json",
+      "source_sha256": "2fffd4d54a867c59eebd0d919fae5d66a5024af1b9fac7b13cf928484e504ffc",
+      "bytes": 2677,
+      "mode": "byte-identical"
+    },
+    {
+      "source": "docs/01-财富通玩法与计算方法.md",
+      "target": "docs/caizhanggui/01-财富通玩法与计算方法.md",
+      "source_sha256": "7dd21c48347ce1fbae7ddb780c81b1507737da676a61ff043ddc9a746d462b13",
+      "bytes": 11819,
+      "mode": "historical-markdown-with-provenance-and-link-rewrite",
+      "target_sha256": "993cb6380acce582afcac69528d5c02c05880fb4402b1fec7077fce8a362387a"
+    },
+    {
+      "source": "docs/03-待确认与内部差异.md",
+      "target": "docs/caizhanggui/03-待确认与内部差异.md",
+      "source_sha256": "f851ad20be92d0da9d9a9396fc2e3b0279a06654ec2bf32dc6746fb696b5cbb2",
+      "bytes": 2558,
+      "mode": "historical-markdown-with-provenance-and-link-rewrite",
+      "target_sha256": "51bc91dd06c57efad708cae486d1b9d3735af04adb89e158ee586e8748135e39"
+    },
+    {
+      "source": "docs/41-用户确认录单玩法.md",
+      "target": "docs/caizhanggui/41-用户确认录单玩法.md",
+      "source_sha256": "fc007315c5e0beca735356e09f5b4d38bdd89e3d33ef9c8b173dbc234baecfd2",
+      "bytes": 7947,
+      "mode": "historical-markdown-with-provenance-and-link-rewrite",
+      "target_sha256": "f5158d8ca8b76878d5ac8993304b02d1ab84d233f1301904286ffee4cba125d3"
+    },
+    {
+      "source": "docs/42-录单识别知识库.md",
+      "target": "docs/caizhanggui/42-录单识别知识库.md",
+      "source_sha256": "8d3c2d52f8517e735b152b84209fe29121963e9b333a0a6939b78eb4c37474ea",
+      "bytes": 9135,
+      "mode": "historical-markdown-with-provenance-and-link-rewrite",
+      "target_sha256": "8cb632cc89a7238e19f514b44b4597b4198683d7553950c32b1d6fce78811ae6"
+    },
+    {
+      "source": "docs/识别知识库样例.json",
+      "target": "docs/caizhanggui/识别知识库样例.json",
+      "source_sha256": "647e979e4c944cb7f2574a051533588be0ef76c0b90be4756169af6bf326f446",
+      "bytes": 28318,
+      "mode": "byte-identical"
+    },
+    {
+      "source": "knowledge/recognition/README.md",
+      "target": "docs/caizhanggui/识别知识库原始说明.md",
+      "source_sha256": "065e86e914b12b393a2dde85a0bfd5550c51bbea5a3b23deb769fc739e096a9c",
+      "bytes": 12793,
+      "mode": "historical-markdown-with-provenance-and-link-rewrite",
+      "target_sha256": "3210ce3deb6641d0e2c2c68a96db0094a06264dd5e7cd2fab933f0d361727bc4"
+    },
+    {
+      "source": "knowledge/recognition/下单格式补测.md",
+      "target": "docs/caizhanggui/下单格式补测.md",
+      "source_sha256": "6e40294244d1478821e667f676054d68d552377fec43e9dc5cdd596afc725807",
+      "bytes": 6845,
+      "mode": "historical-markdown-with-provenance-and-link-rewrite",
+      "target_sha256": "a3977eb259be006af030cf7a67f612110b9e64fe39720f76c5b82955f30782e5"
+    },
+    {
+      "source": "knowledge/recognition/AI识别与学习缓存.md",
+      "target": "docs/caizhanggui/AI识别与学习缓存.md",
+      "source_sha256": "93d0f03a91ba06177e3b74d9579bbe4ba12535403a70691b8aa1e7aa613f2e27",
+      "bytes": 3926,
+      "mode": "historical-markdown-with-provenance-and-link-rewrite",
+      "target_sha256": "253e0d0f872b46791d290651d6366c0994d29e84a607a1079b070cc2a2eec10a"
+    }
+  ]
+}

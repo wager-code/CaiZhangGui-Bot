@@ -1,0 +1,17 @@
+{
+  "description": "2026-11-23用户确认玩法的独立合成格式。号码、具体和值和每项金额为固定验收预期，不含真实客户或消息。独立合数已确认七号有中只赔一次，含本金1.8倍。",
+  "cases": [
+    {"id":"U01","original":"4中4 01.02.03.07每组10","normalized":"四中四 01 02 03 07各10","requires_play":"i4","items":[[null,"i4",[1,2,3,7],"10"]]},
+    {"id":"U02","original":"复式四中四 01 02 03 04 07各10","normalized":"复式四中四 01 02 03 04 07各10","requires_play":"i4","styles":["compound"],"items":[[null,"i4",[1,2,3,4],"10"],[null,"i4",[1,2,3,7],"10"],[null,"i4",[1,2,4,7],"10"],[null,"i4",[1,3,4,7],"10"],[null,"i4",[2,3,4,7],"10"]]},
+    {"id":"U03","original":"香港\n特碰01.07每组100","normalized":"香港\n特碰 01 07各100","requires_play":"special_pair","items":[["HK","special_pair",[1,7],"100"]]},
+    {"id":"U04","original":"老澳\n软碰01.02每组100","normalized":"老澳\n软碰 01 02各100","requires_play":"soft_pair","items":[["OldMacau","soft_pair",[1,2],"100"]]},
+    {"id":"U05","original":"复式特碰 01 02 07各10","normalized":"复式特碰 01 02 07各10","requires_play":"special_pair","styles":["compound"],"items":[[null,"special_pair",[1,2],"10"],[null,"special_pair",[1,7],"10"],[null,"special_pair",[2,7],"10"]]},
+    {"id":"U06","original":"特碰 01拖02 07各10","normalized":"特碰 01 02各10\n特碰 01 07各10","requires_play":"special_pair","styles":["drag"],"items":[[null,"special_pair",[1,2],"10"],[null,"special_pair",[1,7],"10"]]},
+    {"id":"U07","original":"波色 红单每组29","normalized":"波色 红单各29","requires_play":"wave","items":[[null,"wave",["红单"],"29"]]},
+    {"id":"U08","original":"香港\n波色 蓝波每组31","normalized":"香港\n波色 蓝波各31","requires_play":"wave","items":[["HK","wave",["蓝波"],"31"]]},
+    {"id":"U09","original":"复式软碰 01 02 07各7","normalized":"复式软碰 01 02 07各7","requires_play":"soft_pair","styles":["compound"],"items":[[null,"soft_pair",[1,2],"7"],[null,"soft_pair",[1,7],"7"],[null,"soft_pair",[2,7],"7"]]},
+    {"id":"U10","original":"合数10每组100","normalized":"独立合数 10各100","requires_play":"digit_sum","items":[[null,"digit_sum",[10],"100"]]},
+    {"id":"U11","original":"香港\n合数 10 13各100","normalized":"香港\n独立合数 10各100\n独立合数 13各100","requires_play":"digit_sum","items":[["HK","digit_sum",[10],"100"],["HK","digit_sum",[13],"100"]]},
+    {"id":"U12","original":"老澳\n独立合数13每组20","normalized":"老澳\n独立合数 13各20","requires_play":"digit_sum","items":[["OldMacau","digit_sum",[13],"20"]]}
+  ]
+}

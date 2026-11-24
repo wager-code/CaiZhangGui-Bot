@@ -1,0 +1,1362 @@
+{
+  "version": "0.5.15",
+  "date": "2026-11-08",
+  "source": "docs/41-用户确认录单玩法.md",
+  "scope": "OriginalBridge.parse_text on a fresh isolated test ledger",
+  "default_zodiac": {
+    "cycle": [
+      "马",
+      "蛇",
+      "龙",
+      "兔",
+      "虎",
+      "牛",
+      "鼠",
+      "猪",
+      "狗",
+      "鸡",
+      "猴",
+      "羊"
+    ],
+    "numbers_by_zodiac": {
+      "猴": [
+        11,
+        23,
+        35,
+        47
+      ],
+      "虎": [
+        5,
+        17,
+        29,
+        41
+      ],
+      "鼠": [
+        7,
+        19,
+        31,
+        43
+      ],
+      "马": [
+        1,
+        13,
+        25,
+        37,
+        49
+      ]
+    }
+  },
+  "context": {
+    "region": "Macau",
+    "date": "2026-11-08"
+  },
+  "cases": [
+    {
+      "id": "X01",
+      "rule": "per_number",
+      "raw": "猴各数5",
+      "expected": {
+        "total": "20",
+        "pool": "standard",
+        "items": [
+          {
+            "number": 11,
+            "amount": "5"
+          },
+          {
+            "number": 23,
+            "amount": "5"
+          },
+          {
+            "number": 35,
+            "amount": "5"
+          },
+          {
+            "number": 47,
+            "amount": "5"
+          }
+        ]
+      },
+      "observed": {
+        "status": "correct",
+        "total": "20.0",
+        "items_by_pool": {
+          "standard": [
+            {
+              "number": 11,
+              "amount": 5.0
+            },
+            {
+              "number": 23,
+              "amount": 5.0
+            },
+            {
+              "number": 35,
+              "amount": 5.0
+            },
+            {
+              "number": 47,
+              "amount": 5.0
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "X02",
+      "rule": "per_number",
+      "raw": "猴各号5",
+      "expected": {
+        "total": "20",
+        "pool": "standard",
+        "items": [
+          {
+            "number": 11,
+            "amount": "5"
+          },
+          {
+            "number": 23,
+            "amount": "5"
+          },
+          {
+            "number": 35,
+            "amount": "5"
+          },
+          {
+            "number": 47,
+            "amount": "5"
+          }
+        ]
+      },
+      "observed": {
+        "status": "correct",
+        "total": "20.0",
+        "items_by_pool": {
+          "standard": [
+            {
+              "number": 11,
+              "amount": 5.0
+            },
+            {
+              "number": 23,
+              "amount": 5.0
+            },
+            {
+              "number": 35,
+              "amount": 5.0
+            },
+            {
+              "number": 47,
+              "amount": 5.0
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "X03",
+      "rule": "per_number",
+      "raw": "猴各5元一个数",
+      "expected": {
+        "total": "20",
+        "pool": "standard",
+        "items": [
+          {
+            "number": 11,
+            "amount": "5"
+          },
+          {
+            "number": 23,
+            "amount": "5"
+          },
+          {
+            "number": 35,
+            "amount": "5"
+          },
+          {
+            "number": 47,
+            "amount": "5"
+          }
+        ]
+      },
+      "observed": {
+        "status": "rejected",
+        "reason": "第1行无法完整识别：猴各5元一个数。请写“玩法 内容各金额”，或使用明确录入。"
+      }
+    },
+    {
+      "id": "X04",
+      "rule": "per_number",
+      "raw": "猴虎鼠各5一个数",
+      "expected": {
+        "total": "60",
+        "pool": "standard",
+        "items": [
+          {
+            "number": 11,
+            "amount": "5"
+          },
+          {
+            "number": 23,
+            "amount": "5"
+          },
+          {
+            "number": 35,
+            "amount": "5"
+          },
+          {
+            "number": 47,
+            "amount": "5"
+          },
+          {
+            "number": 5,
+            "amount": "5"
+          },
+          {
+            "number": 17,
+            "amount": "5"
+          },
+          {
+            "number": 29,
+            "amount": "5"
+          },
+          {
+            "number": 41,
+            "amount": "5"
+          },
+          {
+            "number": 7,
+            "amount": "5"
+          },
+          {
+            "number": 19,
+            "amount": "5"
+          },
+          {
+            "number": 31,
+            "amount": "5"
+          },
+          {
+            "number": 43,
+            "amount": "5"
+          }
+        ]
+      },
+      "observed": {
+        "status": "rejected",
+        "reason": "需要核对并修改原文后再下单：“一个数”的金额对象需要明确。每个号码请写“牛各数10”；按生肖整注请写“特牛10”，核对后再识别。",
+        "review_code": "per_number_suffix"
+      }
+    },
+    {
+      "id": "X05",
+      "rule": "per_zodiac",
+      "raw": "猴虎各100元",
+      "expected": {
+        "total": "200",
+        "pool": "standard",
+        "items": [
+          {
+            "number": 11,
+            "amount": "25"
+          },
+          {
+            "number": 23,
+            "amount": "25"
+          },
+          {
+            "number": 35,
+            "amount": "25"
+          },
+          {
+            "number": 47,
+            "amount": "25"
+          },
+          {
+            "number": 5,
+            "amount": "25"
+          },
+          {
+            "number": 17,
+            "amount": "25"
+          },
+          {
+            "number": 29,
+            "amount": "25"
+          },
+          {
+            "number": 41,
+            "amount": "25"
+          }
+        ]
+      },
+      "observed": {
+        "status": "wrong",
+        "total": "800.0",
+        "items_by_pool": {
+          "standard": [
+            {
+              "number": 11,
+              "amount": 100.0
+            },
+            {
+              "number": 23,
+              "amount": 100.0
+            },
+            {
+              "number": 35,
+              "amount": 100.0
+            },
+            {
+              "number": 47,
+              "amount": 100.0
+            },
+            {
+              "number": 5,
+              "amount": 100.0
+            },
+            {
+              "number": 17,
+              "amount": 100.0
+            },
+            {
+              "number": 29,
+              "amount": 100.0
+            },
+            {
+              "number": 41,
+              "amount": 100.0
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "X06",
+      "rule": "slash_list",
+      "raw": "15/21/33/03/09各1",
+      "expected": {
+        "total": "5",
+        "pool": "standard",
+        "items": [
+          {
+            "number": 15,
+            "amount": "1"
+          },
+          {
+            "number": 21,
+            "amount": "1"
+          },
+          {
+            "number": 33,
+            "amount": "1"
+          },
+          {
+            "number": 3,
+            "amount": "1"
+          },
+          {
+            "number": 9,
+            "amount": "1"
+          }
+        ]
+      },
+      "observed": {
+        "status": "rejected",
+        "reason": "需要核对并修改原文后再下单：号码与金额存在歧义，可能被斜杠分错。请把号码改为空格或逗号分隔，并明确写“各金额”，例如：01 02 03各10。",
+        "review_code": "slash_numbers"
+      }
+    },
+    {
+      "id": "X07",
+      "rule": "slash_list",
+      "raw": "15/21/33/03/09各1圆",
+      "expected": {
+        "total": "5",
+        "pool": "standard",
+        "items": [
+          {
+            "number": 15,
+            "amount": "1"
+          },
+          {
+            "number": 21,
+            "amount": "1"
+          },
+          {
+            "number": 33,
+            "amount": "1"
+          },
+          {
+            "number": 3,
+            "amount": "1"
+          },
+          {
+            "number": 9,
+            "amount": "1"
+          }
+        ]
+      },
+      "observed": {
+        "status": "rejected",
+        "reason": "需要核对并修改原文后再下单：号码与金额存在歧义，可能被斜杠分错。请把号码改为空格或逗号分隔，并明确写“各金额”，例如：01 02 03各10。",
+        "review_code": "slash_numbers"
+      }
+    },
+    {
+      "id": "X08",
+      "rule": "slash_amount",
+      "raw": "39/5",
+      "expected": {
+        "total": "5",
+        "pool": "standard",
+        "items": [
+          {
+            "number": 39,
+            "amount": "5"
+          }
+        ]
+      },
+      "observed": {
+        "status": "correct",
+        "total": "5.0",
+        "items_by_pool": {
+          "standard": [
+            {
+              "number": 39,
+              "amount": 5.0
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "X09",
+      "rule": "slash_amount",
+      "raw": "39/5圆",
+      "expected": {
+        "total": "5",
+        "pool": "standard",
+        "items": [
+          {
+            "number": 39,
+            "amount": "5"
+          }
+        ]
+      },
+      "observed": {
+        "status": "rejected",
+        "reason": "第1行无法完整识别：39/5圆。请写“玩法 内容各金额”，或使用明确录入。"
+      }
+    },
+    {
+      "id": "X10",
+      "rule": "three_zodiac_groups",
+      "raw": "牛猪鼠\n牛猪虎\n牛虎龙 各50",
+      "expected": {
+        "total": "150",
+        "groups": [
+          {
+            "zodiacs": [
+              "牛",
+              "猪",
+              "鼠"
+            ],
+            "amount": "50"
+          },
+          {
+            "zodiacs": [
+              "牛",
+              "猪",
+              "虎"
+            ],
+            "amount": "50"
+          },
+          {
+            "zodiacs": [
+              "牛",
+              "虎",
+              "龙"
+            ],
+            "amount": "50"
+          }
+        ],
+        "play": null,
+        "play_status": "default_classification_pending"
+      },
+      "observed": {
+        "status": "rejected",
+        "reason": "第1行无法完整识别：牛猪鼠。请写“玩法 内容各金额”，或使用明确录入。"
+      }
+    },
+    {
+      "id": "X11",
+      "rule": "three_zodiac_groups",
+      "raw": "牛猪鼠 ，牛猪虎 ，牛虎龙 各50",
+      "expected": {
+        "total": "150",
+        "groups": [
+          {
+            "zodiacs": [
+              "牛",
+              "猪",
+              "鼠"
+            ],
+            "amount": "50"
+          },
+          {
+            "zodiacs": [
+              "牛",
+              "猪",
+              "虎"
+            ],
+            "amount": "50"
+          },
+          {
+            "zodiacs": [
+              "牛",
+              "虎",
+              "龙"
+            ],
+            "amount": "50"
+          }
+        ],
+        "play": null,
+        "play_status": "default_classification_pending"
+      },
+      "observed": {
+        "status": "wrong",
+        "total": "1800.0",
+        "items_by_pool": {
+          "standard": [
+            {
+              "number": 6,
+              "amount": 50.0
+            },
+            {
+              "number": 18,
+              "amount": 50.0
+            },
+            {
+              "number": 30,
+              "amount": 50.0
+            },
+            {
+              "number": 42,
+              "amount": 50.0
+            },
+            {
+              "number": 8,
+              "amount": 50.0
+            },
+            {
+              "number": 20,
+              "amount": 50.0
+            },
+            {
+              "number": 32,
+              "amount": 50.0
+            },
+            {
+              "number": 44,
+              "amount": 50.0
+            },
+            {
+              "number": 7,
+              "amount": 50.0
+            },
+            {
+              "number": 19,
+              "amount": 50.0
+            },
+            {
+              "number": 31,
+              "amount": 50.0
+            },
+            {
+              "number": 43,
+              "amount": 50.0
+            },
+            {
+              "number": 6,
+              "amount": 50.0
+            },
+            {
+              "number": 18,
+              "amount": 50.0
+            },
+            {
+              "number": 30,
+              "amount": 50.0
+            },
+            {
+              "number": 42,
+              "amount": 50.0
+            },
+            {
+              "number": 8,
+              "amount": 50.0
+            },
+            {
+              "number": 20,
+              "amount": 50.0
+            },
+            {
+              "number": 32,
+              "amount": 50.0
+            },
+            {
+              "number": 44,
+              "amount": 50.0
+            },
+            {
+              "number": 5,
+              "amount": 50.0
+            },
+            {
+              "number": 17,
+              "amount": 50.0
+            },
+            {
+              "number": 29,
+              "amount": 50.0
+            },
+            {
+              "number": 41,
+              "amount": 50.0
+            },
+            {
+              "number": 6,
+              "amount": 50.0
+            },
+            {
+              "number": 18,
+              "amount": 50.0
+            },
+            {
+              "number": 30,
+              "amount": 50.0
+            },
+            {
+              "number": 42,
+              "amount": 50.0
+            },
+            {
+              "number": 5,
+              "amount": 50.0
+            },
+            {
+              "number": 17,
+              "amount": 50.0
+            },
+            {
+              "number": 29,
+              "amount": 50.0
+            },
+            {
+              "number": 41,
+              "amount": 50.0
+            },
+            {
+              "number": 3,
+              "amount": 50.0
+            },
+            {
+              "number": 15,
+              "amount": 50.0
+            },
+            {
+              "number": 27,
+              "amount": 50.0
+            },
+            {
+              "number": 39,
+              "amount": 50.0
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "X12",
+      "rule": "three_zodiac_groups",
+      "raw": "牛猪鼠 牛猪虎 牛虎龙 一组50",
+      "expected": {
+        "total": "150",
+        "groups": [
+          {
+            "zodiacs": [
+              "牛",
+              "猪",
+              "鼠"
+            ],
+            "amount": "50"
+          },
+          {
+            "zodiacs": [
+              "牛",
+              "猪",
+              "虎"
+            ],
+            "amount": "50"
+          },
+          {
+            "zodiacs": [
+              "牛",
+              "虎",
+              "龙"
+            ],
+            "amount": "50"
+          }
+        ],
+        "play": null,
+        "play_status": "default_classification_pending"
+      },
+      "observed": {
+        "status": "rejected",
+        "reason": "第1行无法完整识别：牛猪鼠 牛猪虎 牛虎龙 一组50。请写“玩法 内容各金额”，或使用明确录入。"
+      }
+    },
+    {
+      "id": "X13",
+      "rule": "per_number",
+      "raw": "澳门特码,猴虎鼠各5一个数,35.47.31.29.41.各5米",
+      "expected": {
+        "total": "85",
+        "pool": "standard",
+        "items": [
+          {
+            "number": 11,
+            "amount": "5"
+          },
+          {
+            "number": 23,
+            "amount": "5"
+          },
+          {
+            "number": 35,
+            "amount": "5"
+          },
+          {
+            "number": 47,
+            "amount": "5"
+          },
+          {
+            "number": 5,
+            "amount": "5"
+          },
+          {
+            "number": 17,
+            "amount": "5"
+          },
+          {
+            "number": 29,
+            "amount": "5"
+          },
+          {
+            "number": 41,
+            "amount": "5"
+          },
+          {
+            "number": 7,
+            "amount": "5"
+          },
+          {
+            "number": 19,
+            "amount": "5"
+          },
+          {
+            "number": 31,
+            "amount": "5"
+          },
+          {
+            "number": 43,
+            "amount": "5"
+          },
+          {
+            "number": 35,
+            "amount": "5"
+          },
+          {
+            "number": 47,
+            "amount": "5"
+          },
+          {
+            "number": 31,
+            "amount": "5"
+          },
+          {
+            "number": 29,
+            "amount": "5"
+          },
+          {
+            "number": 41,
+            "amount": "5"
+          }
+        ]
+      },
+      "observed": {
+        "status": "rejected",
+        "reason": "需要核对并修改原文后再下单：“一个数”的金额对象需要明确。每个号码请写“牛各数10”；按生肖整注请写“特牛10”，核对后再识别。",
+        "review_code": "per_number_suffix"
+      }
+    },
+    {
+      "id": "W01",
+      "rule": "per_number",
+      "raw": "马各数5",
+      "expected": {
+        "total": "25",
+        "pool": "standard",
+        "items": [
+          {
+            "number": 1,
+            "amount": "5"
+          },
+          {
+            "number": 13,
+            "amount": "5"
+          },
+          {
+            "number": 25,
+            "amount": "5"
+          },
+          {
+            "number": 37,
+            "amount": "5"
+          },
+          {
+            "number": 49,
+            "amount": "5"
+          }
+        ]
+      },
+      "observed": {
+        "status": "correct",
+        "total": "25.0",
+        "items_by_pool": {
+          "standard": [
+            {
+              "number": 1,
+              "amount": 5.0
+            },
+            {
+              "number": 13,
+              "amount": 5.0
+            },
+            {
+              "number": 25,
+              "amount": 5.0
+            },
+            {
+              "number": 37,
+              "amount": 5.0
+            },
+            {
+              "number": 49,
+              "amount": 5.0
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "W02",
+      "rule": "per_number",
+      "raw": "猴虎鼠各号5",
+      "expected": {
+        "total": "60",
+        "pool": "standard",
+        "items": [
+          {
+            "number": 11,
+            "amount": "5"
+          },
+          {
+            "number": 23,
+            "amount": "5"
+          },
+          {
+            "number": 35,
+            "amount": "5"
+          },
+          {
+            "number": 47,
+            "amount": "5"
+          },
+          {
+            "number": 5,
+            "amount": "5"
+          },
+          {
+            "number": 17,
+            "amount": "5"
+          },
+          {
+            "number": 29,
+            "amount": "5"
+          },
+          {
+            "number": 41,
+            "amount": "5"
+          },
+          {
+            "number": 7,
+            "amount": "5"
+          },
+          {
+            "number": 19,
+            "amount": "5"
+          },
+          {
+            "number": 31,
+            "amount": "5"
+          },
+          {
+            "number": 43,
+            "amount": "5"
+          }
+        ]
+      },
+      "observed": {
+        "status": "correct",
+        "total": "60.0",
+        "items_by_pool": {
+          "standard": [
+            {
+              "number": 11,
+              "amount": 5.0
+            },
+            {
+              "number": 23,
+              "amount": 5.0
+            },
+            {
+              "number": 35,
+              "amount": 5.0
+            },
+            {
+              "number": 47,
+              "amount": 5.0
+            },
+            {
+              "number": 5,
+              "amount": 5.0
+            },
+            {
+              "number": 17,
+              "amount": 5.0
+            },
+            {
+              "number": 29,
+              "amount": 5.0
+            },
+            {
+              "number": 41,
+              "amount": 5.0
+            },
+            {
+              "number": 7,
+              "amount": 5.0
+            },
+            {
+              "number": 19,
+              "amount": 5.0
+            },
+            {
+              "number": 31,
+              "amount": 5.0
+            },
+            {
+              "number": 43,
+              "amount": 5.0
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "W03",
+      "rule": "per_zodiac",
+      "raw": "包猴100\n包虎100",
+      "expected": {
+        "total": "200",
+        "pool": "standard",
+        "items": [
+          {
+            "number": 11,
+            "amount": "25"
+          },
+          {
+            "number": 23,
+            "amount": "25"
+          },
+          {
+            "number": 35,
+            "amount": "25"
+          },
+          {
+            "number": 47,
+            "amount": "25"
+          },
+          {
+            "number": 5,
+            "amount": "25"
+          },
+          {
+            "number": 17,
+            "amount": "25"
+          },
+          {
+            "number": 29,
+            "amount": "25"
+          },
+          {
+            "number": 41,
+            "amount": "25"
+          }
+        ]
+      },
+      "observed": {
+        "status": "correct",
+        "total": "200.0",
+        "items_by_pool": {
+          "standard": [
+            {
+              "number": 11,
+              "amount": 25.0
+            },
+            {
+              "number": 23,
+              "amount": 25.0
+            },
+            {
+              "number": 35,
+              "amount": 25.0
+            },
+            {
+              "number": 47,
+              "amount": 25.0
+            },
+            {
+              "number": 5,
+              "amount": 25.0
+            },
+            {
+              "number": 17,
+              "amount": 25.0
+            },
+            {
+              "number": 29,
+              "amount": 25.0
+            },
+            {
+              "number": 41,
+              "amount": 25.0
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "W04",
+      "rule": "slash_list",
+      "raw": "15 21 33 03 09各1元",
+      "expected": {
+        "total": "5",
+        "pool": "standard",
+        "items": [
+          {
+            "number": 15,
+            "amount": "1"
+          },
+          {
+            "number": 21,
+            "amount": "1"
+          },
+          {
+            "number": 33,
+            "amount": "1"
+          },
+          {
+            "number": 3,
+            "amount": "1"
+          },
+          {
+            "number": 9,
+            "amount": "1"
+          }
+        ]
+      },
+      "observed": {
+        "status": "correct",
+        "total": "5.0",
+        "items_by_pool": {
+          "standard": [
+            {
+              "number": 15,
+              "amount": 1.0
+            },
+            {
+              "number": 21,
+              "amount": 1.0
+            },
+            {
+              "number": 33,
+              "amount": 1.0
+            },
+            {
+              "number": 3,
+              "amount": 1.0
+            },
+            {
+              "number": 9,
+              "amount": 1.0
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "W05",
+      "rule": "slash_amount",
+      "raw": "39/5元",
+      "expected": {
+        "total": "5",
+        "pool": "standard",
+        "items": [
+          {
+            "number": 39,
+            "amount": "5"
+          }
+        ]
+      },
+      "observed": {
+        "status": "correct",
+        "total": "5.0",
+        "items_by_pool": {
+          "standard": [
+            {
+              "number": 39,
+              "amount": 5.0
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "W06",
+      "rule": "three_zodiac_groups",
+      "raw": "三连肖 牛猪鼠各50\n三连肖 牛猪虎各50\n三连肖 牛虎龙各50",
+      "expected": {
+        "total": "150",
+        "groups": [
+          {
+            "zodiacs": [
+              "牛",
+              "猪",
+              "鼠"
+            ],
+            "amount": "50"
+          },
+          {
+            "zodiacs": [
+              "牛",
+              "猪",
+              "虎"
+            ],
+            "amount": "50"
+          },
+          {
+            "zodiacs": [
+              "牛",
+              "虎",
+              "龙"
+            ],
+            "amount": "50"
+          }
+        ],
+        "play": "三连肖",
+        "play_status": "explicit"
+      },
+      "observed": {
+        "status": "correct",
+        "total": "150.0",
+        "items_by_pool": {
+          "complex": [
+            {
+              "type": "3link",
+              "content": "牛,猪,鼠",
+              "amount": 50.0
+            },
+            {
+              "type": "3link",
+              "content": "牛,猪,虎",
+              "amount": 50.0
+            },
+            {
+              "type": "3link",
+              "content": "牛,虎,龙",
+              "amount": 50.0
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "W07",
+      "rule": "per_number",
+      "raw": "澳门特码,猴虎鼠各号5,35.47.31.29.41.各5米",
+      "expected": {
+        "total": "85",
+        "pool": "standard",
+        "items": [
+          {
+            "number": 11,
+            "amount": "5"
+          },
+          {
+            "number": 23,
+            "amount": "5"
+          },
+          {
+            "number": 35,
+            "amount": "5"
+          },
+          {
+            "number": 47,
+            "amount": "5"
+          },
+          {
+            "number": 5,
+            "amount": "5"
+          },
+          {
+            "number": 17,
+            "amount": "5"
+          },
+          {
+            "number": 29,
+            "amount": "5"
+          },
+          {
+            "number": 41,
+            "amount": "5"
+          },
+          {
+            "number": 7,
+            "amount": "5"
+          },
+          {
+            "number": 19,
+            "amount": "5"
+          },
+          {
+            "number": 31,
+            "amount": "5"
+          },
+          {
+            "number": 43,
+            "amount": "5"
+          },
+          {
+            "number": 35,
+            "amount": "5"
+          },
+          {
+            "number": 47,
+            "amount": "5"
+          },
+          {
+            "number": 31,
+            "amount": "5"
+          },
+          {
+            "number": 29,
+            "amount": "5"
+          },
+          {
+            "number": 41,
+            "amount": "5"
+          }
+        ]
+      },
+      "observed": {
+        "status": "correct",
+        "total": "85.0",
+        "items_by_pool": {
+          "standard": [
+            {
+              "number": 11,
+              "amount": 5.0
+            },
+            {
+              "number": 23,
+              "amount": 5.0
+            },
+            {
+              "number": 35,
+              "amount": 5.0
+            },
+            {
+              "number": 47,
+              "amount": 5.0
+            },
+            {
+              "number": 5,
+              "amount": 5.0
+            },
+            {
+              "number": 17,
+              "amount": 5.0
+            },
+            {
+              "number": 29,
+              "amount": 5.0
+            },
+            {
+              "number": 41,
+              "amount": 5.0
+            },
+            {
+              "number": 7,
+              "amount": 5.0
+            },
+            {
+              "number": 19,
+              "amount": 5.0
+            },
+            {
+              "number": 31,
+              "amount": 5.0
+            },
+            {
+              "number": 43,
+              "amount": 5.0
+            },
+            {
+              "number": 35,
+              "amount": 5.0
+            },
+            {
+              "number": 47,
+              "amount": 5.0
+            },
+            {
+              "number": 31,
+              "amount": 5.0
+            },
+            {
+              "number": 29,
+              "amount": 5.0
+            },
+            {
+              "number": 41,
+              "amount": 5.0
+            }
+          ]
+        }
+      }
+    }
+  ]
+}
