@@ -21,6 +21,8 @@ python -B -X utf8 -m unittest discover -s tests
 
 配置微信监听、OCR、语音模型或打包 Windows EXE 时，参照下文各自的环境配置。迁移现有账本可使用下文的备份和恢复命令。
 
+项目现状、代码入口、已验证范围和下一步见[项目交接](docs/07-项目交接.md)。
+
 ## 启动工作台
 
 Windows 可双击 `dist/SixCount/SixCount.exe` 打开本机工作台。含微信 SDK 的版本会自动启用后台回执，并继续使用 EXE 同级的 `local/sixcount.sqlite3`。保留这个账本和 `_internal` 目录。只收录可加 `--read-only`，只开网页可加 `--dashboard-only`。默认端口占用时会自动选择空闲端口，也可用 `--port` 指定。关闭时在启动窗口按 Ctrl+C。
