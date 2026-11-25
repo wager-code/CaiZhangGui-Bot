@@ -105,7 +105,7 @@ class BackgroundChat:
             if self.confirmed(chat, text, before, result.native_message_id):
                 return True
             time.sleep(0.25)
-        if text is not None:
+        if text is not None and job.get("last_text_part", True):
             self.pending_text[chat, text] = (job, before, result.native_message_id, time.monotonic() + 60)
         logging.warning("微信发送已执行，核对时限内未匹配到完整的本机消息记录")
         return False

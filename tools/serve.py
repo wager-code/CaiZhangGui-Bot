@@ -18,8 +18,9 @@ sys.path[:0] = [str(ROOT / "src"), str(ROOT)]
 from engine import RuleError
 from sixcount_draws import fetch_draw, source_status
 from sixcount_ledger import DEFAULT_DB, Ledger, dumps
-from sixcount_report import report_pages
+from sixcount_report import bet_report_page, report_pages
 from tools.draw_sync import watch_draw
+from tools.listener_status import read_listener_status
 
 FILES = {
     "/": ("dashboard.html", "text/html"),
@@ -37,6 +38,26 @@ def identifier(value, optional=False):
     if len(str(value)) > 18 or int(value) < 1:
         raise RuleError("编号格式无效")
     return int(value)
+
+
+def connection_workspace(ledger, *, chat_id, state, before):
+    data = ledger.reply_workspace(chat_id=chat_id, state=state, before=before)
+    snapshot = read_listener_status(ledger.path)
+    sessions = snapshot.get("sessions", {}) if snapshot else {}
+    for chat in data["chats"]:
+        binding = chat.pop("wechat_id")
+        if not chat["enabled"]:
+            chat["connection"] = {"state": "disabled"}
+        elif not binding:
+            chat["connection"] = {"state": "unbound"}
+        elif not snapshot:
+            chat["connection"] = {"state": "stopped"}
+        else:
+            chat["connection"] = sessions.get(binding) or {"state": "checking"}
+    data["listener_active"] = snapshot is not None
+    data["outbound"] = snapshot.get("outbound") if snapshot else None
+    data["reply_enabled"] = snapshot.get("reply_enabled") if snapshot else None
+    return data
 
 
 class DashboardServer(ThreadingHTTPServer):
@@ -87,6 +108,27 @@ class DashboardHandler(BaseHTTPRequestHandler):
         if target.path in FILES:
             name, mime = FILES[target.path]
             self.send_bytes(HTTPStatus.OK, (ROOT / "web" / name).read_bytes(), mime)
+        elif target.path == "/api/chat-rates":
+            query = parse_qs(target.query)
+            try:
+                chat = identifier(query.get("chat", [None])[0])
+                self.send_json(HTTPStatus.OK, self.server.ledger.chat_rates(chat))
+            except RuleError as exc:
+                self.send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+        elif target.path in ("/api/orders", "/api/connections"):
+            query = parse_qs(target.query)
+            try:
+                chat = identifier(query.get("chat", [None])[0], optional=True)
+                before = identifier(query.get("before", [None])[0], optional=True)
+                if target.path == "/api/orders":
+                    data = self.server.ledger.search_orders(chat_id=chat, before=before,
+                        text=query.get("q", [""])[0], status=query.get("status", ["all"])[0])
+                else:
+                    data = connection_workspace(self.server.ledger, chat_id=chat, before=before,
+                                                state=query.get("state", ["pending"])[0])
+                self.send_json(HTTPStatus.OK, data)
+            except RuleError as exc:
+                self.send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
         elif target.path in ("/api/overview", "/api/report"):
             query = parse_qs(target.query)
             try:
@@ -94,7 +136,11 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 chat = identifier(query.get("chat", [None])[0], optional=True)
                 data = self.server.ledger.overview(period, chat)
                 if target.path == "/api/report":
-                    self.send_json(HTTPStatus.OK, {"pages": list(report_pages(data))})
+                    kind = query.get("kind", ["summary"])[0]
+                    if kind not in ("summary", "bet"):
+                        raise RuleError("报表类型无效")
+                    pages = [bet_report_page(data)] if kind == "bet" else list(report_pages(data))
+                    self.send_json(HTTPStatus.OK, {"pages": pages})
                 else:
                     self.send_json(HTTPStatus.OK, data | {"sources": source_status(), "auto_draw": self.server.auto_draw})
             except RuleError as exc:
@@ -131,7 +177,10 @@ class DashboardHandler(BaseHTTPRequestHandler):
                                        identifier(body.get("id"), optional=True), rate_editor_id=body.get("rate_editor_id"))
             return {"id": chat_id}
         if route == "/api/periods":
-            return {"id": ledger.create_period(body.get("region"), body.get("issue"), body.get("date"))}
+            return {"id": ledger.create_period(body.get("region"), body.get("issue"), body.get("date"), body.get("cutoff"))}
+        if route == "/api/periods/cutoff":
+            ledger.set_period_cutoff(identifier(body.get("period_id")), body.get("cutoff"))
+            return {}
         if route == "/api/periods/close":
             ledger.close_period(identifier(body.get("period_id")))
             return {}
@@ -142,6 +191,12 @@ class DashboardHandler(BaseHTTPRequestHandler):
             return ledger.ingest(identifier(body.get("chat_id")), "manual:" + UUID(token).hex, body.get("sender"), body.get("body"))
         if route == "/api/review":
             return ledger.review(identifier(body.get("id")), body.get("body"))
+        if route == "/api/orders/change":
+            return ledger.change_order(identifier(body.get("id")), body.get("revision"), body.get("action"),
+                                       body.get("reason"), body.get("body"))
+        if route == "/api/replies/review":
+            return ledger.review_reply(identifier(body.get("id")), body.get("state"), body.get("attempt"),
+                                       body.get("action"), body.get("reason"), body.get("checked"))
         if route == "/api/draws":
             ledger.store_draw(identifier(body.get("period_id")), body.get("numbers"), body.get("date"), "人工录入")
             return {}

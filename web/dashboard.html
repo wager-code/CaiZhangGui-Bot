@@ -3,58 +3,153 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>SixCount · 统计工作台</title>
+  <title>SixCount · 微信统计工作台</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 40 40'%3E%3Crect width='40' height='40' rx='10' fill='%23294b3b'/%3E%3Cpath d='M12 16l8-5 8 5v8l-8 5-8-5zM12 16l8 5 8-5m-8 5v8' fill='none' stroke='white' stroke-linejoin='round' stroke-width='1.8'/%3E%3C/svg%3E">
   <link rel="stylesheet" href="/dashboard.css">
   <script defer src="/dashboard.js"></script>
 </head>
 <body>
+  <svg class="icon-library" xmlns="http://www.w3.org/2000/svg" aria-hidden="true" width="0" height="0">
+    <symbol id="icon-overview" viewBox="0 0 24 24"><rect x="3.5" y="4" width="17" height="16" rx="2"/><path d="M4 9h16M9 10v9m4-5h4m-4 3h4"/></symbol>
+    <symbol id="icon-search" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="5.8"/><path d="m15 15 4.5 4.5"/></symbol>
+    <symbol id="icon-review" viewBox="0 0 24 24"><path d="M8 5H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-2"/><rect x="8" y="3" width="8" height="4" rx="1"/><path d="M8 12h8m-8 4h5"/></symbol>
+    <symbol id="icon-chat" viewBox="0 0 24 24"><path d="M19 5H5a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h1v4l5-4h8a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2zM7 10h10m-10 3h6"/></symbol>
+    <symbol id="icon-runtime" viewBox="0 0 24 24"><path d="M3 12h4l2.5-6 5 12 2.5-6H21"/></symbol>
+    <symbol id="icon-rates" viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h16"/><path d="M8 4v4m7 2v4m-5 2v4" stroke-width="3"/></symbol>
+    <symbol id="icon-add" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+    <symbol id="icon-pencil" viewBox="0 0 24 24"><path d="m4 16-1 5 5-1L20 8l-4-4L4 16zm8-8 4 4"/></symbol>
+    <symbol id="icon-download" viewBox="0 0 24 24"><path d="M12 3v12m-4-4 4 4 4-4M5 15v5h14v-5"/></symbol>
+    <symbol id="icon-arrow" viewBox="0 0 24 24"><path d="m10 6 6 6-6 6"/></symbol>
+    <symbol id="icon-squares" viewBox="0 0 24 24"><rect x="4" y="4" width="6" height="6" rx="1"/><rect x="14" y="4" width="6" height="6" rx="1"/><rect x="4" y="14" width="6" height="6" rx="1"/><rect x="14" y="14" width="6" height="6" rx="1"/></symbol>
+    <symbol id="icon-list" viewBox="0 0 24 24"><path d="M8 6h12M8 12h12M8 18h12M4 6h.1M4 12h.1M4 18h.1"/></symbol>
+  </svg>
+  <a class="skip-link" href="#main-content">跳到工作区</a>
   <aside class="rail">
-    <a class="brand" href="/" aria-label="SixCount 首页"><span class="brand-symbol" aria-hidden="true">6</span><span>SixCount<small>统计工作台</small></span></a>
+    <a class="brand" href="/" aria-label="SixCount 首页">
+      <span class="brand-symbol" aria-hidden="true"><svg viewBox="0 0 32 32"><path d="M9 12.5 16 8l7 4.5V20L16 24l-7-4z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/><path d="m9.5 12.7 6.5 4 6.5-4M16 16.7v6.5" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/><circle cx="16" cy="8" r="1.7" fill="currentColor"/></svg></span>
+      <span>SixCount<small>微信统计工作台</small></span>
+    </a>
     <nav aria-label="工作台">
-      <button data-tab="overview" type="button" aria-current="page">期次总览</button>
-      <button data-tab="review" type="button">待核对 <span id="review-count" class="count"></span></button>
-      <button data-tab="chats" type="button">会话名单</button>
-      <button data-tab="rates" type="button">赔率与映射</button>
+      <div class="nav-group">
+        <span class="nav-label">账务</span>
+        <button data-tab="overview" type="button" aria-current="page"><svg class="icon" aria-hidden="true"><use href="#icon-overview"/></svg>期次总览</button>
+        <button data-tab="order-search" type="button"><svg class="icon" aria-hidden="true"><use href="#icon-search"/></svg>查单</button>
+        <button data-tab="review" type="button"><svg class="icon" aria-hidden="true"><use href="#icon-review"/></svg>待核对 <span id="review-count" class="count"></span></button>
+      </div>
+      <div class="nav-group">
+        <span class="nav-label">系统</span>
+        <button data-tab="chats" type="button"><svg class="icon" aria-hidden="true"><use href="#icon-chat"/></svg>会话名单</button>
+        <button data-tab="connections" type="button"><svg class="icon" aria-hidden="true"><use href="#icon-runtime"/></svg>运行与回执</button>
+        <button data-tab="rates" type="button"><svg class="icon" aria-hidden="true"><use href="#icon-rates"/></svg>赔率与映射</button>
+      </div>
     </nav>
-    <div class="rail-foot"><span class="local-dot"></span>本机账本</div>
+    <div class="rail-foot"><span class="local-dot" aria-hidden="true"></span><span>本机账本</span></div>
   </aside>
-  <main>
+  <main id="main-content">
+    <div class="topbar">
+      <p class="breadcrumbs"><span>工作台</span><svg class="icon" aria-hidden="true"><use href="#icon-arrow"/></svg><strong id="breadcrumb-current">期次总览</strong></p>
+    </div>
+    <div class="page-content">
     <header class="page-head">
-      <div><p class="kicker">SIXCOUNT / 统计工作台</p><h1 id="page-title">期次总览</h1></div>
-      <div class="actions"><button type="button" data-action="period">新建期号</button><button class="primary" type="button" data-action="message">录入消息</button></div>
+      <div><h1 id="page-title" tabindex="-1">期次总览</h1><p class="page-context" id="page-context"></p></div>
+      <div class="actions" id="overview-actions"><button type="button" data-action="period"><svg class="icon" aria-hidden="true"><use href="#icon-add"/></svg>新建期号</button><button class="primary" type="button" data-action="message"><svg class="icon" aria-hidden="true"><use href="#icon-pencil"/></svg>录入消息</button></div>
     </header>
     <p id="notice" class="notice" role="status" hidden></p>
     <section id="overview" aria-label="期次总览">
       <div class="filters">
-        <label>地区与期号 <select id="period-filter" aria-label="筛选期号"></select></label>
-        <label>会话 <select id="chat-filter" aria-label="筛选会话"></select></label>
-        <span id="period-status" class="status"></span>
-        <button class="quiet" type="button" data-action="close-period">截止收录</button>
+        <div class="scope-selects">
+          <label>地区与期号 <select id="period-filter" aria-label="筛选期号"></select></label>
+          <label>会话 <select id="chat-filter" aria-label="筛选会话"></select></label>
+        </div>
+        <div class="scope-actions">
+          <span id="period-status" class="status"></span>
+          <button class="quiet" type="button" data-action="period-cutoff">设定截止时间</button>
+          <button class="quiet" type="button" data-action="close-period">截止收录</button>
+        </div>
       </div>
-      <section id="draw-strip" class="draw-strip" aria-label="开奖"></section>
-      <dl id="metrics" class="metrics" aria-label="期次统计"></dl>
-      <div class="workspace">
-        <section class="panel" aria-labelledby="entries-title">
-          <header class="panel-head"><div><h2 id="entries-title">入账明细</h2><p id="entries-meta"></p></div><button type="button" data-action="image">下载图片总结</button></header>
-          <div id="entries"></div>
-        </section>
+      <div class="summary-band">
+        <dl id="metrics" class="metrics" aria-label="期次统计"></dl>
+        <section id="draw-strip" class="draw-strip panel" aria-label="开奖"></section>
+      </div>
+      <div class="overview-grid">
         <section class="panel exposure" aria-labelledby="risk-title">
-          <header class="panel-head"><div><h2 id="risk-title">特码逐号风险</h2><p id="risk-scope"></p></div></header>
+          <header class="panel-head"><div><h2 id="risk-title">特码逐号风险</h2><p id="risk-scope"></p></div><button type="button" data-action="image-bet" disabled><svg class="icon" aria-hidden="true"><use href="#icon-download"/></svg>下载图片报表</button></header>
           <div id="risk" class="risk-body"></div>
+          <p id="risk-announcement" class="screen-reader" role="status"></p>
+        </section>
+        <div class="overview-aside">
+          <div id="risk-inspector" hidden></div>
+          <section class="panel attention-panel" aria-labelledby="attention-title">
+            <header class="panel-head"><h2 id="attention-title">待处理</h2></header>
+            <div id="attention"></div>
+          </section>
+        </div>
+        <section class="panel entries-panel" aria-labelledby="entries-title">
+          <header class="panel-head"><div><h2 id="entries-title">入账明细</h2><p id="entries-meta"></p></div><div class="actions"><button type="button" data-action="image" disabled><svg class="icon" aria-hidden="true"><use href="#icon-download"/></svg>下载图片总结</button></div></header>
+          <div id="entries"></div>
+          <div class="entries-more" id="entries-more" hidden><button class="quiet" type="button" data-action="expand-entries">查看全部入账</button></div>
+          <details id="order-history" class="order-history" hidden>
+            <summary>改单与撤单记录</summary>
+            <div id="order-history-rows"></div>
+          </details>
         </section>
       </div>
+    </section>
+    <section id="order-search" hidden aria-label="查单">
+      <section class="panel" aria-labelledby="order-search-title">
+        <header class="panel-head"><h2 id="order-search-title">订单记录</h2></header>
+        <form id="order-search-filters" class="workspace-filters">
+          <label>关键词<input name="q" placeholder="单号、原文或发送者" maxlength="200"></label>
+          <label>会话<select name="chat"><option value="">全部会话</option></select></label>
+          <label>入账状态<select name="status"><option value="all">全部状态</option><option value="posted">已入账</option><option value="review">待核对</option><option value="void">已撤单</option></select></label>
+          <button class="primary" type="submit">查找</button>
+        </form>
+        <div id="order-search-results"></div>
+        <div class="workspace-pages" id="order-search-pages" hidden>
+          <button class="quiet" type="button" data-workspace="order-search" data-page="first">回到最新</button>
+          <button type="button" data-workspace="order-search" data-page="older">更早记录</button>
+        </div>
+      </section>
+    </section>
+    <section id="connections" hidden aria-label="运行与回执">
+      <section class="panel" aria-labelledby="connection-title">
+        <header class="panel-head"><div><h2 id="connection-title">微信会话状态</h2><p id="connection-mode"></p></div></header>
+        <div id="connection-results"></div>
+      </section>
+      <section class="panel workspace-panel" aria-labelledby="reply-title">
+        <header class="panel-head"><div><h2 id="reply-title" tabindex="-1">回执队列</h2><p>发送结果待核对时，请先对照原会话。</p></div></header>
+        <form id="connections-filters" class="workspace-filters">
+          <label>会话<select name="chat"><option value="">全部会话</option></select></label>
+          <label>回执状态<select name="state"><option value="pending">待处理</option><option value="unknown">待核对</option><option value="queued">待发送</option><option value="sent">已确认</option><option value="cancelled">已取消</option><option value="all">全部状态</option></select></label>
+          <button class="primary" type="submit">筛选</button>
+        </form>
+        <div id="reply-results"></div>
+        <div class="workspace-pages" id="connections-pages" hidden>
+          <button class="quiet" type="button" data-workspace="connections" data-page="first">回到最新</button>
+          <button type="button" data-workspace="connections" data-page="older">更早记录</button>
+        </div>
+      </section>
     </section>
     <section id="review" hidden aria-label="待核对"><div class="panel"><header class="panel-head"><div><h2>待核对消息</h2><p>原文保留，确认通过后才会写入原账期。</p></div></header><div id="pending"></div></div></section>
     <section id="chats" hidden aria-label="会话名单"><div class="panel"><header class="panel-head"><div><h2>已配置会话</h2><p>微信连接器只处理启用且绑定了微信标识的会话。</p></div><button type="button" class="primary" data-action="chat">添加会话</button></header><div id="chat-list"></div></div></section>
     <section id="rates" hidden aria-label="赔率与映射"><div class="panel"><header class="panel-head"><div><h2>新入账默认参数</h2><p id="rate-source"></p></div></header><form id="rates-form"><div class="rate-toolbar"><label>生肖顺序（01号起）<input name="cycle" maxlength="12" required></label><button type="submit" class="primary">保存默认参数</button></div><div id="rate-list"></div></form></div></section>
+    </div>
   </main>
-  <dialog id="editor">
+  <dialog id="editor" aria-labelledby="editor-title">
     <form id="editor-form">
       <header class="dialog-head"><h2 id="editor-title"></h2><button type="button" data-action="dismiss" class="quiet" aria-label="关闭">关闭</button></header>
       <div id="editor-fields" class="editor-fields"></div>
       <p class="form-error" id="editor-error" role="alert" hidden></p>
       <footer class="dialog-foot"><button type="button" data-action="dismiss">取消</button><button type="submit" id="editor-submit" class="primary">保存</button></footer>
     </form>
+  </dialog>
+  <dialog class="chat-rates-dialog" id="chat-rates-dialog" aria-labelledby="chat-rates-title">
+    <form method="dialog" class="dialog-head">
+      <h2 id="chat-rates-title">群费率</h2>
+      <button type="submit" class="quiet" autofocus aria-label="关闭群费率">关闭</button>
+    </form>
+    <p id="chat-rates-status" class="chat-rates-status" role="status"></p>
+    <div id="chat-rates-list"></div>
   </dialog>
 </body>
 </html>

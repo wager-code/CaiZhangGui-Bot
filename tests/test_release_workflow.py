@@ -2,11 +2,12 @@ import sqlite3
 import errno
 import time
 import unittest
+from datetime import datetime, timezone
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
-from tools.wechat_connector import poll_conversation
+from tools.wechat_connector import dispatch_one, poll_conversation
 
 from engine import RuleError
 from sixcount_draws import parse_hkjc_draw
@@ -15,6 +16,8 @@ from sixcount_report import report_detail, report_pages
 from tools.demo_data import DRAW_DATE, EXAMPLES, ISSUE, NUMBERS
 from tools.draw_sync import sync_current_draw
 from tools.ledger_backup import copy_ledger
+from tools.listener_status import ListenerPublisher, read_listener_status, status_file
+from tools.serve import connection_workspace
 from tools import start_sixcount
 from tools.wechat_tray import ListenerHealth
 
@@ -221,3 +224,142 @@ class ReleaseWorkflowTests(unittest.TestCase):
             self.ledger.create_period("HK", "2026/123", DRAW_DATE)
         self.assertEqual(self.ledger.overview(self.period)["period"]["open"], 1)
         self.assertIsNone(self.ledger.overview(self.period)["draw"])
+
+    def test_two_groups_isolate_rates_receipts_and_image_reports_after_restart(self):
+        self.ledger.save_chat("示例群", "group", "Macau", enabled=True, wechat_id=self.binding, reply=True,
+                              operator_id="reader-a", rate_editor_id="agent-a", chat_id=self.group)
+        second = "fixture-b@chatroom"
+        other = "disabled@chatroom"
+        group_b = self.ledger.save_chat("示例乙群", "group", "Macau", enabled=True, wechat_id=second, reply=True,
+                                       operator_id="reader-b", rate_editor_id="agent-b")
+        group_off = self.ledger.save_chat("停用群", "group", "Macau", wechat_id=other, reply=True)
+        sender = Mock()
+        sender.send.return_value = True
+
+        def poll_groups():
+            for room in self.ledger.live_chats():
+                poll_conversation(self.client, self.ledger, room, "self", reply=True)
+
+        def send_pending():
+            while self.ledger.has_wechat_replies("self"):
+                dispatch_one(self.ledger, "self", sender, background=True)
+            return [(call.args[1]["wechat_id"], call.kwargs) for call in sender.send.call_args_list]
+
+        poll_groups()
+        self.client.append(self.binding, 1, "45各10")
+        self.client.append(self.binding, 2, "设置费率", sender="agent-a")
+        self.client.append(second, 1, "45各40")
+        self.client.append(other, 1, "45各300")
+        poll_groups()
+        sent = send_pending()
+        self.assertEqual(sent[0], (self.binding, {"text": "收单 + 10"}))
+        sheet = sent[1][1]["text"]
+        self.assertIn("\n特码=46\n", sheet)
+        self.assertEqual(sent[2], (second, {"text": "收单 + 40"}))
+        self.client.append(self.binding, 3, sheet.replace("\n特码=46\n", "\n特码=47\n"), sender="agent-a")
+        self.client.append(self.binding, 4, "45各20")
+        self.ledger = Ledger(self.ledger.path)
+        poll_groups()
+        poll_groups()
+        self.assertEqual(send_pending()[3:], [(self.binding, {"text": "已保存费率"}), (self.binding, {"text": "收单 + 20"})])
+        self.assertEqual(self.ledger.overview(self.period, group_off)["total"], "0")
+        self.ledger.close_period(self.period)
+        self.client.append(second, 2, "45各90")
+        poll_groups()
+        self.assertEqual(len(send_pending()), 5)
+        with patch("tools.draw_sync.fetch_macau_draw", return_value=(NUMBERS, DRAW_DATE, "示例双源")):
+            sync_current_draw(self.ledger)
+        self.client.append(self.binding, 5, "图片总结", sender="reader-a")
+        self.client.append(second, 3, "图片总结", sender="reader-b")
+        self.client.append(second, 4, "图片总结", sender="reader-a")
+        poll_groups()
+        poll_groups()
+
+        def render(_directory, board):
+            totals = board["settlement"]["total"]
+            self.assertEqual(len(list(report_pages(board))), 1)
+            return [Path(f"{totals['bet']}-{totals['payout']}.png")]
+
+        with patch("tools.wechat_connector.report_images", side_effect=render):
+            images = send_pending()[5:]
+        self.assertEqual(images, [(self.binding, {"image": Path("30-1400.png")}),
+                                  (second, {"image": Path("40-1840.png")})])
+        self.assertEqual(self.ledger.overview(self.period, group_b)["pending"][0]["body"], "45各90")
+
+    def test_dashboard_shows_independent_group_health_and_marks_stale_listener_offline(self):
+        second = "status-b@chatroom"
+        second_id = self.ledger.save_chat("示例故障群", "group", "Macau", enabled=True, wechat_id=second)
+        disabled_id = self.ledger.save_chat("示例停用群", "group", "Macau", wechat_id="status-c@chatroom")
+        unbound_id = self.ledger.save_chat("示例手工录入", "friend", "Macau", enabled=True)
+        health = ListenerHealth([self.binding, second])
+        health.ready()
+        health.poll(self.binding, lambda: [])
+        health.message(int(time.time()), self.binding)
+        with self.assertRaises(OSError):
+            health.poll(second, Mock(side_effect=OSError("test read error")))
+        publisher = ListenerPublisher(self.ledger.path, health, lambda: True, True)
+        publisher._publish(health.snapshot(True) | {"active": True, "reply_enabled": True})
+        view = connection_workspace(self.ledger, chat_id=None, state="pending", before=None)
+        by_id = {chat["id"]: chat for chat in view["chats"]}
+        self.assertTrue(view["listener_active"])
+        self.assertEqual(by_id[self.group]["connection"]["state"], "online")
+        self.assertIsNotNone(by_id[self.group]["connection"]["message_at"])
+        self.assertEqual(by_id[second_id]["connection"]["state"], "read_error")
+        self.assertIsNone(by_id[second_id]["connection"]["read_at"])
+        self.assertIsNotNone(by_id[second_id]["connection"]["polled_at"])
+        self.assertEqual(by_id[disabled_id]["connection"]["state"], "disabled")
+        self.assertEqual(by_id[unbound_id]["connection"]["state"], "unbound")
+        self.assertTrue(all("wechat_id" not in item for item in by_id.values()))
+        self.assertNotEqual(status_file(self.ledger.path), status_file(self.ledger.path.with_suffix(".db")))
+        sample = read_listener_status(self.ledger.path)
+        with patch("tools.listener_status.time.time", return_value=sample["updated_at"] + 10):
+            expired = connection_workspace(self.ledger, chat_id=None, state="pending", before=None)
+        self.assertFalse(expired["listener_active"])
+        self.assertEqual(next(chat for chat in expired["chats"] if chat["id"] == self.group)["connection"]["state"], "stopped")
+
+    def test_cutoff_blocks_new_intake_at_boundary_and_keeps_other_region_open(self):
+        self.ledger.create_period("HK", "26/123", cutoff="2099-12-31T19:15")
+        self.ledger.set_period_cutoff(self.period, "2099-12-31T19:00")
+        boundary = int(datetime(2099, 12, 31, 11, tzinfo=timezone.utc).timestamp())
+        self.assertEqual(self.ledger.overview(self.period)["period"]["cutoff_at"], boundary)
+        with patch("sixcount_ledger.datetime", wraps=datetime) as clock:
+            clock.now.return_value = datetime.fromtimestamp(boundary - 1, timezone.utc)
+            self.assertEqual(self.ledger.ingest(self.group, "before", "示例", "45各20")["status"], "posted")
+            clock.now.return_value = datetime.fromtimestamp(boundary, timezone.utc)
+            self.assertFalse(self.ledger.overview(self.period)["period"]["open"])
+            self.assertEqual(self.ledger.ingest(self.group, "cutoff", "示例", "45各30")["status"], "review")
+            self.assertEqual(self.ledger.ingest(self.group, "other", "示例", "香港45各30")["status"], "posted")
+            with self.assertRaisesRegex(RuleError, "已截止"):
+                self.ledger.set_period_cutoff(self.period, "2099-12-31T20:00")
+            self.ledger.create_period("Macau", "2099999")
+        self.assertEqual(self.ledger.overview(self.period)["total"], "20")
+
+    def test_order_amendment_and_void_preserve_history_and_queued_receipt(self):
+        options = {"expected_wechat_id": self.binding, "reply_account": "self"}
+        one = self.ledger.ingest(self.group, "one", "示例", "45各20", **options)["id"]
+        two = self.ledger.ingest(self.group, "two", "示例", "45各10", **options)["id"]
+        self.ledger.update_rates({"std": {"odds": "47", "rebate": "7"}})
+        self.ledger.close_period(self.period)
+        self.ledger.change_order(one, 0, "amend", "修正金额", "45各25")
+        self.ledger.change_order(two, 0, "void", "取消重复订单")
+        with self.assertRaisesRegex(RuleError, "已变更"):
+            self.ledger.change_order(one, 0, "amend", "过时的表单", "45各30")
+        with self.assertRaisesRegex(RuleError, "保留原单"):
+            self.ledger.change_order(one, 1, "amend", "误选了地区", "香港45各30")
+        self.assertEqual(self.ledger.ingest(self.group, "two", "示例", "45各10", **options)["status"], "void")
+        board = self.ledger.overview(self.period)
+        order, = board["orders"]
+        self.assertEqual((order["body"], order["corrected"], order["items"][0]["odds"]), ("45各20", "45各25", "46"))
+        self.assertEqual(board["total"], "25")
+        self.assertEqual([row["action"] for row in board["order_changes"]], ["void", "amend"])
+        self.assertEqual(board["order_changes"][1]["before_order"], {"text": "45各20", "total": "20"})
+        job = self.ledger.claim_wechat_reply("self")
+        self.assertEqual(job["content"], "收单 + 25")
+        self.ledger.finish_wechat_reply(job, "sent")
+        self.assertFalse(self.ledger.has_wechat_replies("self"))
+        self.ledger.store_draw(self.period, NUMBERS, DRAW_DATE, "示例")
+        drawn = self.ledger.overview(self.period)
+        self.assertEqual(drawn["settlement"]["total"]["payout"], "1150")
+        self.assertFalse(drawn["orders"][0]["editable"])
+        with self.assertRaisesRegex(RuleError, "已开奖"):
+            self.ledger.change_order(one, 1, "void", "开奖后提交")

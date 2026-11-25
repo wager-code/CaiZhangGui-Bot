@@ -13,6 +13,8 @@ node_modules/
 *.db
 *.db-*
 *.sqlite*
+*.listener.json
+*.listener.json.*.tmp
 *.dpapi
 *.log
 *.key

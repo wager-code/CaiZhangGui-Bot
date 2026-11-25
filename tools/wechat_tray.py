@@ -14,6 +14,9 @@ COLORS = {"green": "#18bd75", "amber": "#f4b942", "red": "#f05562"}
 class ListenerHealth:
     def __init__(self, conversation_ids):
         self._reads = dict.fromkeys(conversation_ids)
+        self._polled_at = dict.fromkeys(self._reads)
+        self._read_at = dict.fromkeys(self._reads)
+        self._messages = dict.fromkeys(self._reads)
         self._errors = set()
         self._last_read = self._last_message = None
         self._started = time.monotonic()
@@ -51,18 +54,43 @@ class ListenerHealth:
         except Exception:
             with self._lock:
                 if conversation_id in self._reads:
+                    self._polled_at[conversation_id] = time.time()
                     self._errors.add(conversation_id)
             raise
         with self._lock:
             if conversation_id in self._reads:
                 self._reads[conversation_id] = time.monotonic()
                 self._last_read = time.time()
+                self._polled_at[conversation_id] = self._read_at[conversation_id] = self._last_read
                 self._errors.discard(conversation_id)
         return messages
 
-    def message(self, timestamp):
+    def message(self, timestamp, conversation_id=None):
         with self._lock:
             self._last_message = max(self._last_message or timestamp, timestamp)
+            if conversation_id in self._messages:
+                self._messages[conversation_id] = max(self._messages[conversation_id] or timestamp, timestamp)
+
+    def snapshot(self, client_running):
+        with self._lock:
+            now = time.monotonic()
+            sessions = {}
+            for key, read in self._reads.items():
+                if not client_running:
+                    state = "client_offline"
+                elif self._connection_error:
+                    state = "reconnecting"
+                elif key in self._errors:
+                    state = "read_error"
+                elif self._ready and read is not None and now - read < POLL_TIMEOUT:
+                    state = "online"
+                elif now - self._started < POLL_TIMEOUT:
+                    state = "checking"
+                else:
+                    state = "timeout"
+                sessions[key] = {"state": state, "polled_at": self._polled_at[key],
+                                 "read_at": self._read_at[key], "message_at": self._messages[key]}
+            return {"wechat_running": client_running, "outbound": self._outbound, "sessions": sessions}
 
     def status(self, client_running):
         with self._lock:

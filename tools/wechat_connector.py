@@ -6,7 +6,6 @@ import logging
 import re
 import sys
 import time
-from collections import defaultdict
 from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from tempfile import TemporaryDirectory, gettempdir
@@ -16,34 +15,26 @@ from types import SimpleNamespace
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "src"), str(ROOT)]
 
-from engine import RuleError, dec, fmt
+from engine import RuleError
 from sixcount_ledger import DEFAULT_DB, REGIONS, Ledger
-from sixcount_rates import RATE_COMMAND, is_rate_sheet
-from sixcount_report import report_detail, report_images
+from sixcount_rates import RATE_COMMAND, WECHAT_TEXT_LIMIT, is_rate_sheet
+from sixcount_report import bet_report_image, report_detail, report_images, report_money, text_bet_report
+from tools.listener_status import ListenerPublisher
 from tools.wechat_background import BackgroundChat, load_sdk
 from tools.wechat_desktop import ForegroundChat
 from tools.wechat_tray import ListenerHealth, WindowsTray, wechat_process
 
-COMMANDS = {"报表", "总结", "图片总结"}
+COMMANDS = {"报表", "图片报表", "总结", "图片总结"}
+LOOKUP_COMMAND = re.compile(r"查单(?:[ \t]*[#＃]?([0-9]{1,18}))?")
 WECHAT_PAGE_SIZE = 200
 
 
 def report_lines(data, command):
-    period, orders, risk = data["period"], data["orders"], data["risk"]
+    if command == "报表":
+        return text_bet_report(data)
+    period, orders = data["period"], data["orders"]
     title = f"{REGIONS[period['region']]} {period['issue']} · {command}"
     lines = [f"统计金额 {data['total']} · 共 {len(orders)} 笔"]
-    if command == "报表":
-        amounts = defaultdict(lambda: dec(0))
-        names = data.get("play_names", {rate["id"]: rate["name"] for rate in data["rates"]})
-        for order in orders:
-            for item in order["items"]:
-                amounts[item["play"]] += dec(item["amount"])
-        if amounts:
-            lines.extend(("", "玩法小计"))
-            lines.extend(f"{names.get(play, play)} {fmt(amount)}" for play, amount in amounts.items())
-        if worst := risk["worst"]:
-            lines.extend(("", f"特码最不利号码 {worst['number']:02d} · 净额 {worst['net']}"))
-        return title, lines
     if not data["settlement"]:
         lines.append("该期尚未录入开奖。")
         return title, lines
@@ -51,7 +42,7 @@ def report_lines(data, command):
     numbers = " ".join(f"{n:02d}" for n in draw["numbers"][:6])
     detail = report_detail(data)
     total = detail["totals"]
-    lines.extend((f"净额 {total['net']} · 赔付 {total['payout']} · 返水 {total['rebate']}",
+    lines.extend((f"净额 {report_money(total['net'])} · 赔付 {report_money(total['payout'])} · 返水 {report_money(total['rebate'])}",
                   "", f"开奖 {draw['draw_date']}", f"{numbers} · 特码 {draw['numbers'][6]:02d}"))
     if detail["payouts"]:
         lines.extend(("", "中奖赔付"))
@@ -61,6 +52,38 @@ def report_lines(data, command):
         lines.extend(("", "中奖明细"))
         lines.extend(f"第 {number} 笔 · {text}" for number, text in hits)
     return title, lines
+
+
+def _text_report_parts(title, lines):
+    body = "\n".join(lines)
+    message = f"{title}\n{body}"
+    if len(message.encode("utf-8")) <= WECHAT_TEXT_LIMIT:
+        return [message]
+    budget = WECHAT_TEXT_LIMIT - len(title.encode("utf-8")) - 32
+    parts = []
+    while body:
+        part = body.encode("utf-8")[:budget].decode("utf-8", errors="ignore")
+        if len(part) < len(body) and part.rfind("\n") > 0:
+            part = part.rsplit("\n", 1)[0]
+        parts.append(part)
+        body = body[len(part):].lstrip("\n")
+    return [f"{title}（{i}/{len(parts)}）\n{part}" for i, part in enumerate(parts, 1)]
+
+
+def order_reply(ledger, job):
+    order = ledger.lookup_order(job["chat_id"], int(job["content"])) if job["content"] else None
+    if order is None:
+        return "查单", ["本会话找不到对应记录。发「查单」看最近一条，或发「查单 #单号」。"]
+    state = {"posted": "已入账", "review": "待核对", "void": "已撤单"}[order["status"]]
+    lines = [f"{scope['region']} {scope['issue']} 期 · 金额 {scope['amount']}" for scope in order["scopes"]]
+    if order["reason"]:
+        lines.append(f"原因 {order['reason']}")
+    if order["receipt"]:
+        lines.append(order["receipt"])
+    for caption, body in (("原文", order["body"]), ("修正后", order["corrected"])):
+        if body:
+            lines.append(f"{caption} {body[:240]}{'…（完整内容见工作台）' if len(body) > 240 else ''}")
+    return f"查单 #{order['id']} · {state}", lines
 
 
 def resolve_conversation(db, name):
@@ -96,7 +119,7 @@ def callback(ledger, binding, start_time, *, reply_account=None, health=None):
         if type(received) not in (float, int) or not start_time <= received <= time.time() + 60 or not seq or not local_id:
             return
         if health is not None:
-            health.message(received)
+            health.message(received, expected)
         if getattr(msg, "type", None) != "text" or not isinstance(getattr(msg, "content", None), str):
             return
         sender = getattr(msg, "sender_wxid", None) or (expected if binding["kind"] == "friend" else None)
@@ -112,6 +135,12 @@ def callback(ledger, binding, start_time, *, reply_account=None, health=None):
         if text in COMMANDS:
             if reply_account:
                 ledger.queue_wechat_query(room_id, expected, sender, event, reply_account, text)
+            return
+        if text.startswith("查单"):
+            match = LOOKUP_COMMAND.fullmatch(text)
+            if reply_account and match:
+                ledger.queue_wechat_query(room_id, expected, sender, event, reply_account,
+                                          int(match[1]) if match[1] else None, lookup=True)
             return
         if not re.search(r"\d|[各每][一二两三四五六七八九十百千万]", text):
             return
@@ -215,42 +244,58 @@ def dispatch_one(ledger, account_id, sender, *, background=False):
     if job is None:
         return
 
-    def send(**payload):
+    def send(*, last_part=True, **payload):
         current = ledger.chat_binding(job["chat_id"], job["wechat_id"])
         if not current or current["name"] != job["chat_name"] or not current["reply"]:
             return None
         allowed = current["rate_editor_id"] if job["kind"] == "rate" else current["operator_id"]
         if job["operator_id"] is not None and allowed != job["operator_id"]:
             return None
-        return sender.send(opened, job, **payload)
+        return sender.send(opened, job if last_part else job | {"last_text_part": False}, **payload)
+
+    def send_text(title, lines):
+        parts = _text_report_parts(title, lines)
+        for i, part in enumerate(parts):
+            result = send(text=part, last_part=i == len(parts) - 1)
+            if not result:
+                return False if i else result
+        return True
 
     result = False
     try:
         if job["kind"] in ("text", "rate"):
             result = send(text=job["content"])
+        elif job["kind"] == "lookup":
+            result = send_text(*order_reply(ledger, job))
         elif job["period_id"] is None:
             result = send(text="当前地区尚未创建期号。")
         else:
             data = ledger.overview(job["period_id"], job["chat_id"])
-            if job["content"] == "图片总结" and data["draw"]:
+            command = job["content"]
+            if command == "图片报表" or (command == "图片总结" and data["draw"]):
                 with TemporaryDirectory(prefix="sixcount-report-") as directory:
-                    for i, path in enumerate(report_images(directory, data)):
+                    images = (bet_report_image(directory, data),) if command == "图片报表" else report_images(directory, data)
+                    for i, path in enumerate(images):
                         sent = send(image=path)
                         result = False if i and sent is None else sent
                         if not result:
                             break
+            elif command == "报表":
+                result = send_text(*report_lines(data, command))
             else:
-                title, lines = report_lines(data, job["content"])
+                title, lines = report_lines(data, command)
                 output = [title, *lines[:25]]
                 if len(lines) > 25:
                     output.append("更多命中明细请打开统计工作台。")
                 result = send(text="\n".join(output))
     finally:
-        ledger.finish_wechat_reply(job, "queued" if result is None else "sent" if result else "unknown")
+        status = "queued" if result is None else "sent" if result else "unknown"
+        problem = "未能确认完整送达，请在原会话核对" if status == "unknown" else None
+        ledger.finish_wechat_reply(job, status, problem=problem)
 
 
 @contextmanager
-def account_sender_lock(account_id):
+def account_sender_lock(account_id, *, problem="已有 SixCount 连接器正在服务此微信账号"):
     import msvcrt
 
     key = hashlib.sha256(account_id.encode()).hexdigest()
@@ -260,7 +305,7 @@ def account_sender_lock(account_id):
         try:
             msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
         except OSError as exc:
-            raise RuleError("已有 SixCount 连接器正在服务此微信账号") from exc
+            raise RuleError(problem) from exc
         try:
             yield
         finally:
@@ -299,7 +344,10 @@ def main(argv=None):
     health = ListenerHealth(room["wechat_id"] for room in bindings)
 
     try:
-        with WindowsTray(health):
+        scope = f"ledger:{str(ledger.path.resolve()).casefold()}"
+        with (account_sender_lock(scope, problem="已有连接器正在使用此账本"),
+              ListenerPublisher(ledger.path, health, lambda: wechat_process() is not None, args.reply),
+              WindowsTray(health)):
             run_connector(WeChatDB, ledger, bindings, args.reply, health, sdk=sdk)
     except (RuleError, ImportError) as exc:
         parser.error(str(exc))
