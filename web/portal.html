@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#183b2d">
+  <title>SixCount 查账</title>
+  <link rel="icon" href="/portal.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/portal.css">
+  <script src="/portal.js" defer></script>
+</head>
+<body>
+  <header class="site-header">
+    <div class="shell">
+      <a class="brand" href="/"><span class="brand-mark" aria-hidden="true">S</span>SixCount</a>
+      <span id="identity" class="identity" hidden></span>
+    </div>
+  </header>
+  <main class="shell workspace">
+    <section id="login" class="login-panel" aria-labelledby="login-title" hidden>
+      <h1 id="login-title">查账登录</h1>
+      <p class="muted">输入由账本管理员发给你的访问码。</p>
+      <form id="login-form">
+        <label>访问码<input name="code" type="password" minlength="43" maxlength="43" autocomplete="current-password" required></label>
+        <button class="primary" type="submit">登录</button>
+      </form>
+    </section>
+    <p id="notice" class="notice" role="status">正在连接账本…</p>
+    <section id="board" aria-labelledby="board-title" hidden>
+      <header class="board-header">
+        <h1 id="board-title">账单</h1>
+        <div class="actions"><button type="button" id="refresh">刷新</button><button type="button" id="logout">退出</button></div>
+      </header>
+      <label id="period-field" class="period-field">账期<select id="period"></select></label>
+      <section id="totals" aria-label="本期汇总"></section>
+      <section id="risk" aria-labelledby="risk-title" hidden>
+        <details id="number-risk">
+          <summary id="risk-title">特码逐号风险</summary>
+          <div id="number-risk-items"></div>
+        </details>
+        <details>
+          <summary>全玩法试算</summary>
+          <form id="scenario-form" class="scenario-form">
+            <label>模拟七球<input name="numbers" required maxlength="40" autocomplete="off" placeholder="01 02 03 04 05 06 07" aria-describedby="scenario-help"></label>
+            <p id="scenario-help" class="muted">前六个为平码，最后一个为特码。</p>
+            <button class="primary" type="submit">试算</button>
+          </form>
+          <div id="scenario-output" role="status"></div>
+        </details>
+      </section>
+      <section id="details" aria-label="账单明细">
+        <form id="search-form" class="search" hidden>
+          <label>查单<input name="q" type="search" maxlength="100" placeholder="原文、发送人或 #单号"></label>
+          <button type="submit">查询</button>
+        </form>
+        <div id="records"></div>
+        <button type="button" id="more" hidden>加载更早记录</button>
+      </section>
+    </section>
+  </main>
+</body>
+</html>

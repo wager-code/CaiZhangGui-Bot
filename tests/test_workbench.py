@@ -12,13 +12,14 @@ from unittest.mock import Mock, patch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "src"), str(ROOT)]
 
-from engine import BLUE, RED, RuleError
+from engine import BLUE, RED, RuleError, settle
 from sixcount_draws import fetch_draw, matching_result, parse_macau_html
 from sixcount_ledger import Ledger
 from sixcount_policy import RATE_TABLE
 from sixcount_rates import read_rate_sheet, rate_sheet
 from sixcount_report import BALL_COLORS, PAGE_SIZE, bet_report_page, report_detail, report_pages, text_bet_report
 from tools.demo_data import DRAW_DATE, ISSUE, NUMBERS, seed
+from tools.ledger_backup import copy_ledger
 from tools.wechat_background import BackgroundChat, WECHAT_CORE_HASH
 from tools.wechat_connector import _text_report_parts, callback, dispatch_one, message_text, resolve_conversation
 from tools.wechat_desktop import ForegroundChat
@@ -38,6 +39,178 @@ class LedgerTests(unittest.TestCase):
         self.assertEqual(board["risk"]["worst"], {"number": 7, "amount": "76", "payout": "3572", "net": "-2896"})
         self.assertEqual([line["amount"] for line in reversed(board["settlement"]["lines"]) if line["hit"]], ["10", "20", "20"])
         self.assertFalse(board["period"]["open"])
+
+    def test_full_play_scenario_matches_settlement_and_keeps_draw_unchanged(self):
+        account = self.ledger.save_chat("甲群", "group", "Macau", enabled=True)
+        other = self.ledger.save_chat("乙群", "group", "Macau", enabled=True)
+        period = self.ledger.create_period("Macau", ISSUE)
+        self.ledger.update_rates({"std": {"odds": "47", "rebate": "4"}})
+        for room, key, raw in (
+            (account, "std", "45各10"),
+            (account, "regular", "单平码 21各20"),
+            (account, "group", "四连肖 牛猪鼠猴 各25"),
+            (other, "other", "07各180"),
+        ):
+            self.assertEqual(self.ledger.ingest(room, key, "测试成员", raw)["status"], "posted")
+        self.ledger.update_rates({"std": {"odds": "46", "rebate": "7"}})
+        before = self.ledger.overview(period, account)
+        result = self.ledger.scenario_risk(period, account, NUMBERS)
+        self.assertEqual((result["chat"], result["orders"]), ("甲群", 3))
+        self.assertEqual({row["name"] for row in result["plays"]}, {"特码", "单平码", "四连肖"})
+        self.assertEqual(next(row["payout"] for row in result["plays"] if row["name"] == "特码"), "470")
+        self.assertEqual(self.ledger.overview(period, account), before)
+        self.assertIsNone(before["draw"])
+
+        with self.ledger.connect() as db:
+            snapshots = {row["id"]: json.loads(row["config"]) for row in db.execute("SELECT id, config FROM entry")}
+        orders = [dict(order, snapshot=snapshots[order["id"]], client_id=(account, "测试成员"))
+                  for order in before["orders"]]
+        fixed = result["fixed_regular"]
+        self.assertEqual({row["special"] for row in fixed["results"]}, set(range(1, 50)) - set(NUMBERS[:6]))
+        for row in fixed["results"]:
+            expected = settle(orders, NUMBERS[:6] + [row["special"]])["total"]
+            self.assertEqual((row["payout"], row["net"]), (expected["payout"], expected["net"]))
+        self.assertEqual(result["total"], settle(orders, NUMBERS)["total"])
+        global_risk = result["global"]
+        self.assertLessEqual(Decimal(global_risk["lower_bound"]), Decimal(global_risk["worst_found"]))
+        self.assertLessEqual(Decimal(global_risk["worst_found"]), Decimal(fixed["worst"]["net"]))
+        self.assertEqual(global_risk["worst_found"], settle(orders, global_risk["numbers"])["total"]["net"])
+        self.assertGreaterEqual(global_risk["evaluated"], 49)
+        self.assertEqual(self.ledger.scenario_risk(period, None, NUMBERS)["orders"], 4)
+        with self.assertRaises(RuleError):
+            self.ledger.scenario_risk(period, account, [1, 2, 3, 4, 5, 6, 6])
+
+    def test_full_play_global_search_can_change_the_fixed_regulars(self):
+        room = self.ledger.save_chat("特码群", "group", "Macau", enabled=True)
+        other = self.ledger.save_chat("平码群", "group", "Macau", enabled=True)
+        period = self.ledger.create_period("Macau", ISSUE)
+        self.assertEqual(self.ledger.ingest(room, "std", "测试成员", "01各100")["status"], "posted")
+        self.assertEqual(self.ledger.ingest(other, "regular", "测试成员", "单平码 15各20")["status"], "posted")
+        numbers = [1, 2, 3, 4, 5, 6, 7]
+
+        special = self.ledger.scenario_risk(period, room, numbers)
+        self.assertEqual(special["fixed_regular"]["worst"]["payout"], "0")
+        self.assertEqual(special["global"]["numbers"][-1], 1)
+        self.assertTrue(special["global"]["proven"])
+        regular = self.ledger.scenario_risk(period, other, numbers)
+        self.assertEqual(regular["fixed_regular"]["worst"]["payout"], "0")
+        self.assertIn(15, regular["global"]["numbers"][:6])
+        self.assertGreater(regular["global"]["evaluated"], 49)
+        self.assertTrue(regular["global"]["proven"])
+
+    def test_full_play_search_considers_combinations_after_the_first_special_is_exhausted(self):
+        room = self.ledger.save_chat("组合群", "group", "Macau", enabled=True)
+        period = self.ledger.create_period("Macau", ISSUE)
+        for key, raw in (("all", "01到49各10"), ("triple", "三中三 01 07 11各3")):
+            self.assertEqual(self.ledger.ingest(room, key, "测试成员", raw)["status"], "posted")
+        result = self.ledger.scenario_risk(period, room, [1, 2, 3, 4, 5, 6, 7])
+        self.assertTrue(result["global"]["proven"])
+        self.assertTrue({1, 7, 11}.issubset(result["global"]["numbers"][:6]))
+        self.assertLess(Decimal(result["global"]["worst_found"]), Decimal(result["fixed_regular"]["worst"]["net"]))
+
+    def test_transfer_registration_is_immediate_idempotent_and_reversible(self):
+        room = self.ledger.save_chat("甲群", "group", "Macau", enabled=True)
+        period = self.ledger.create_period("Macau", ISSUE)
+        self.ledger.update_rates({"std": {"odds": "47", "rebate": "4"}})
+        received = self.ledger.ingest(room, "demo", "测试成员", "01各100\n02各50")
+        entry = self.ledger.overview(period, room)["orders"][0]
+        first = [{"position": 1, "percent": "30"},
+                 {"position": 2, "amount": "10.5", "odds": "45.5", "rebate": "8.5"}]
+        result = self.ledger.register_transfer(entry["id"], 0, "代理甲", first, "first")
+        reopened = Ledger(self.ledger.path)
+        self.assertEqual(reopened.register_transfer(entry["id"], 0, "代理甲", first, "first"),
+                         {"id": result["id"], "duplicate": True})
+        history = reopened.transfer_history(entry["id"])
+        self.assertEqual((history["allocated"], history["retained"]), ("40.5", "109.5"))
+        self.assertEqual([item["available"] for item in history["items"]], ["70", "39.5"])
+        lines = history["transfers"][0]["lines"]
+        self.assertEqual([(line["amount"], line["odds"], line["rebate"]) for line in lines],
+                         [("30", "47", "4"), ("10.5", "45.5", "8.5")])
+        self.assertEqual(reopened.overview(period, room)["orders"][0], entry)
+        for token, amount in (("second", "70.01"), ("first", "1")):
+            with self.assertRaises(RuleError):
+                reopened.register_transfer(entry["id"], 0, "代理乙", [{"position": 1, "amount": amount}], token)
+        second = reopened.register_transfer(entry["id"], 0, "代理乙", [{"position": 1, "amount": "70"}], "second")
+        with self.assertRaisesRegex(RuleError, "生效的飞单"):
+            reopened.change_order(received["id"], 0, "amend", "改金额", "01各50")
+        reopened.void_transfer(result["id"], "撤销演示")
+        self.assertTrue(reopened.void_transfer(result["id"], "撤销演示")["duplicate"])
+        self.assertEqual(reopened.transfer_history(entry["id"])["retained"], "80")
+        reopened.void_transfer(second["id"], "撤销演示")
+        reopened.change_order(received["id"], 0, "amend", "改金额", "01各50")
+        history = reopened.transfer_history(entry["id"])
+        self.assertEqual((history["retained"], history["revision"]), ("50", 1))
+        self.assertEqual([item["void_reason"] for item in history["transfers"]], ["撤销演示", "撤销演示"])
+        with self.assertRaisesRegex(RuleError, "原单已变更"):
+            reopened.register_transfer(entry["id"], 0, "代理甲", [{"position": 1, "amount": "1"}], "stale")
+
+    def test_retained_risk_uses_outgoing_prices_and_tracks_its_own_worst_draw(self):
+        room = self.ledger.save_chat("甲群", "group", "Macau", enabled=True)
+        other = self.ledger.save_chat("乙群", "group", "Macau", enabled=True)
+        period = self.ledger.create_period("Macau", ISSUE)
+        self.assertEqual(self.ledger.ingest(room, "a", "成员甲", "01各100\n02各50")["status"], "posted")
+        self.assertEqual(self.ledger.ingest(other, "b", "成员乙", "01各600")["status"], "posted")
+        entry = self.ledger.overview(period, room)["orders"][0]
+        sent = self.ledger.register_transfer(entry["id"], 0, "接手甲",
+            [{"position": 1, "amount": "80", "odds": "47", "rebate": "3"}], "risk")
+        self.ledger.update_rates({"std": {"odds": "47", "rebate": "9"}})
+        numbers = [3, 4, 5, 6, 7, 8, 1]
+        risk = self.ledger.scenario_risk(period, room, numbers)
+        self.assertEqual(risk["fixed_regular"]["worst"]["special"], 1)
+        retained = risk["retained"]
+        self.assertEqual((retained["principal"], retained["transferred"], retained["rebate_recovery"],
+                          retained["payout_recovery"], retained["payout"], retained["net"]),
+                         ("70", "80", "2.4", "3760", "840", "-773.6"))
+        self.assertEqual(retained["fixed_regular"]["worst"]["special"], 2)
+        self.assertEqual(retained["global"]["numbers"][-1], 2)
+        self.assertEqual(retained["global"]["lower_bound"], "-2233.6")
+        self.assertTrue(retained["global"]["proven"])
+        self.assertIsNone(self.ledger.scenario_risk(period, other, numbers)["retained"])
+        self.ledger.void_transfer(sent["id"], "撤销样例")
+        self.assertIsNone(self.ledger.scenario_risk(period, room, numbers)["retained"])
+
+    def test_recipient_statement_keeps_draw_amounts_and_cash_entries_separate(self):
+        room = self.ledger.save_chat("对账群", "group", "Macau", enabled=True)
+        period = self.ledger.create_period("Macau", ISSUE)
+        other_period = self.ledger.create_period("HK", "26/321")
+        self.assertEqual(self.ledger.ingest(room, "a", "成员甲", "01各100\n02各50")["status"], "posted")
+        entry = self.ledger.overview(period, room)["orders"][0]
+        sent = self.ledger.register_transfer(entry["id"], 0, "接手甲",
+            [{"position": 1, "amount": "80", "odds": "47", "rebate": "3"}], "statement")
+        excluded = self.ledger.register_transfer(entry["id"], 0, "接手甲",
+            [{"position": 2, "amount": "20"}], "voided")
+        self.ledger.void_transfer(excluded["id"], "分配取消")
+        self.ledger.register_transfer(entry["id"], 0, "接手乙",
+            [{"position": 2, "amount": "15"}], "other-person")
+        self.assertIsNone(self.ledger.recipient_workspace(other_period)["statement"])
+        payment = self.ledger.record_recipient_cash(period, "接手甲", "paid", "10", "已实际预付", "payment")
+        receipt = self.ledger.record_recipient_cash(period, "接手甲", "received", "150", "已实际收到", "receipt")
+        reopened = Ledger(self.ledger.path)
+        self.assertTrue(reopened.record_recipient_cash(period, "接手甲", "paid", "10.0",
+                                                       "已实际预付", "payment")["duplicate"])
+        with self.assertRaises(RuleError):
+            reopened.record_recipient_cash(period, "接手甲", "paid", "11", "已实际预付", "payment")
+        pending = reopened.recipient_workspace(period, "接手甲")["statement"]
+        self.assertEqual((pending["principal"], pending["estimated_rebate"], pending["cash_net"]), ("80", "2.4", "140"))
+        self.assertIsNone(pending["payout"])
+        self.assertIsNone(pending["outstanding"])
+        self.assertEqual([record["id"] for record in pending["transfers"]], [excluded["id"], sent["id"]])
+        self.assertEqual(pending["transfers"][0]["void_reason"], "分配取消")
+        self.assertEqual(reopened.recipient_workspace(period, "接手乙")["statement"]["principal"], "15")
+        reopened.store_draw(period, [3, 4, 5, 6, 7, 8, 1], DRAW_DATE, "合成测试")
+        complete = reopened.recipient_workspace(period, "接手甲")["statement"]
+        self.assertEqual((complete["payout"], complete["due"], complete["paid"],
+                          complete["received"], complete["outstanding"]),
+                         ("3760", "3682.4", "10", "150", "3542.4"))
+        reopened.void_recipient_cash(receipt["id"], "误登记收款")
+        self.assertTrue(reopened.void_recipient_cash(receipt["id"], "误登记收款")["duplicate"])
+        corrected = reopened.recipient_workspace(period, "接手甲")["statement"]
+        self.assertEqual((corrected["outstanding"], corrected["received"]), ("3692.4", "0"))
+        self.assertEqual(corrected["payments"][0]["void_reason"], "误登记收款")
+        self.assertEqual(corrected["payments"][1]["id"], payment["id"])
+        snapshot = copy_ledger(self.ledger.path, self.ledger.path.with_name("backup.sqlite3"))
+        restored = Ledger(copy_ledger(snapshot, snapshot.with_name("restored.sqlite3")))
+        self.assertEqual(restored.recipient_workspace(period, "接手甲"), reopened.recipient_workspace(period, "接手甲"))
 
     def test_image_summary_includes_every_entry_and_ledger_totals(self):
         seed(self.ledger)

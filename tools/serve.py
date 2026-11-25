@@ -17,10 +17,13 @@ sys.path[:0] = [str(ROOT / "src"), str(ROOT)]
 
 from engine import RuleError
 from sixcount_draws import fetch_draw, source_status
+from sixcount_import import MAX_FORWARD_BYTES, attachment_item, forward_items
 from sixcount_ledger import DEFAULT_DB, Ledger, dumps
+from sixcount_portal import AccessAccounts
 from sixcount_report import bet_report_page, report_pages
 from tools.draw_sync import watch_draw
 from tools.listener_status import read_listener_status
+from tools.media_import import MAX_ATTACHMENT_REQUEST, recognize_attachment
 
 FILES = {
     "/": ("dashboard.html", "text/html"),
@@ -28,6 +31,7 @@ FILES = {
     "/dashboard.js": ("dashboard.js", "text/javascript"),
 }
 MAX_REQUEST = 120_000
+IMPORT_ROUTES = {"/api/imports", "/api/imports/attach"}
 
 
 def identifier(value, optional=False):
@@ -64,6 +68,7 @@ class DashboardServer(ThreadingHTTPServer):
     def __init__(self, port, ledger, auto_draw=False):
         self.ledger = ledger
         self.auto_draw = auto_draw
+        self.portal_accounts = AccessAccounts(ledger)
         super().__init__(("127.0.0.1", port), DashboardHandler)
 
     def server_bind(self):
@@ -108,11 +113,30 @@ class DashboardHandler(BaseHTTPRequestHandler):
         if target.path in FILES:
             name, mime = FILES[target.path]
             self.send_bytes(HTTPStatus.OK, (ROOT / "web" / name).read_bytes(), mime)
-        elif target.path == "/api/chat-rates":
+        elif target.path == "/api/portal-accounts":
+            query = parse_qs(target.query)
+            role = query.get("role", [None])[0]
+            access = self.server.portal_accounts
+            try:
+                if role is None:
+                    result = {"accounts": access.list()}
+                else:
+                    chat = identifier(query.get("chat", [None])[0], optional=True)
+                    result = {"subjects": access.subjects(role, chat)}
+                self.send_json(HTTPStatus.OK, result)
+            except RuleError as exc:
+                self.send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+        elif target.path in ("/api/chat-rates", "/api/transfers", "/api/recipient-statement"):
             query = parse_qs(target.query)
             try:
-                chat = identifier(query.get("chat", [None])[0])
-                self.send_json(HTTPStatus.OK, self.server.ledger.chat_rates(chat))
+                if target.path == "/api/chat-rates":
+                    data = self.server.ledger.chat_rates(identifier(query.get("chat", [None])[0]))
+                elif target.path == "/api/transfers":
+                    data = self.server.ledger.transfer_history(identifier(query.get("entry_id", [None])[0]))
+                else:
+                    data = self.server.ledger.recipient_workspace(identifier(query.get("period", [None])[0]),
+                                                                  query.get("recipient", [None])[0])
+                self.send_json(HTTPStatus.OK, data)
             except RuleError as exc:
                 self.send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
         elif target.path in ("/api/orders", "/api/connections"):
@@ -155,7 +179,8 @@ class DashboardHandler(BaseHTTPRequestHandler):
             if self.headers.get_content_type() != "application/json":
                 raise RuleError("请求须使用 JSON")
             length = int(self.headers.get("Content-Length", 0))
-            if not 1 <= length <= MAX_REQUEST:
+            limit = MAX_ATTACHMENT_REQUEST if self.path in IMPORT_ROUTES else MAX_REQUEST
+            if not 1 <= length <= limit:
                 raise RuleError("请求大小无效")
             body = json.loads(self.rfile.read(length))
             if not isinstance(body, dict):
@@ -170,6 +195,29 @@ class DashboardHandler(BaseHTTPRequestHandler):
 
     def mutate(self, route, body):
         ledger = self.server.ledger
+        if route == "/api/scenario-risk":
+            return ledger.scenario_risk(identifier(body.get("period_id")),
+                                        identifier(body.get("chat"), optional=True), body.get("numbers"))
+        if route == "/api/portal-accounts":
+            return self.server.portal_accounts.create(
+                body.get("name"), body.get("role"), identifier(body.get("chat"), optional=True), body.get("subject"))
+        if route == "/api/portal-accounts/revoke":
+            self.server.portal_accounts.revoke(identifier(body.get("id")))
+            return {}
+        if route in ("/api/transfers", "/api/recipient-cash"):
+            token = body.get("request_id")
+            if not isinstance(token, str) or len(token) != 36:
+                raise RuleError("登记标识无效")
+            request_id = UUID(token).hex
+            if route == "/api/transfers":
+                return ledger.register_transfer(identifier(body.get("entry_id")), body.get("revision"),
+                                                body.get("recipient"), body.get("lines"), request_id)
+            return ledger.record_recipient_cash(identifier(body.get("period_id")), body.get("recipient"),
+                                                body.get("direction"), body.get("amount"), body.get("note"), request_id)
+        if route == "/api/transfers/void":
+            return ledger.void_transfer(identifier(body.get("id")), body.get("reason"))
+        if route == "/api/recipient-cash/void":
+            return ledger.void_recipient_cash(identifier(body.get("id")), body.get("reason"))
         if route == "/api/chats":
             chat_id = ledger.save_chat(body.get("name"), body.get("kind"), body.get("region"),
                                        body.get("enabled", False), body.get("wechat_id", ""),
@@ -189,8 +237,39 @@ class DashboardHandler(BaseHTTPRequestHandler):
             if not isinstance(token, str) or len(token) != 36:
                 raise RuleError("录入标识格式无效")
             return ledger.ingest(identifier(body.get("chat_id")), "manual:" + UUID(token).hex, body.get("sender"), body.get("body"))
+        if route in IMPORT_ROUTES:
+            kind = body.get("kind")
+            if kind not in ("forward", "image", "voice"):
+                raise RuleError("该导入类型暂不支持")
+            if route == "/api/imports/attach":
+                if kind == "forward":
+                    raise RuleError("请选择对应类型的附件")
+                message_id = identifier(body.get("id"))
+                attachment = recognize_attachment(kind, body.get("filename"), body.get("attachment"))
+                return ledger.attach_import(message_id, kind, attachment)
+            token = body.get("submission_id")
+            if not isinstance(token, str) or len(token) != 36:
+                raise RuleError("导入标识格式无效")
+            source_id = "import:" + UUID(token).hex
+            chat_id = identifier(body.get("chat_id"))
+            sender = body.get("sender")
+            attachment = None
+            if kind == "forward":
+                content = body.get("content")
+                if not isinstance(content, str) or len(content) > MAX_FORWARD_BYTES:
+                    raise RuleError("请提供有效的合并转发 XML")
+                items = forward_items(content)
+                if items is None:
+                    raise RuleError("该 XML 不是合并转发记录")
+            else:
+                items = [attachment_item(kind)]
+                attachment = recognize_attachment(kind, body.get("filename"), body.get("attachment"))
+            return ledger.stage_imports(chat_id, source_id, sender, items, attachment=attachment)
         if route == "/api/review":
             return ledger.review(identifier(body.get("id")), body.get("body"))
+        if route == "/api/imports/review-action":
+            return ledger.change_import_review(identifier(body.get("id")), body.get("revision"),
+                                               body.get("action"), body.get("reason"))
         if route == "/api/orders/change":
             return ledger.change_order(identifier(body.get("id")), body.get("revision"), body.get("action"),
                                        body.get("reason"), body.get("body"))

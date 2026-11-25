@@ -16,7 +16,7 @@ ROOT = Path(sys._MEIPASS) if FROZEN else Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "src"), str(ROOT)]
 
 from sixcount_ledger import DEFAULT_DB, Ledger
-from tools import ledger_backup, wechat_connector
+from tools import ledger_backup, portal, wechat_connector
 from tools.serve import DashboardServer, run_dashboard
 from tools.wechat_background import WATCHDOG_ARGS, load_sdk
 
@@ -89,6 +89,14 @@ def main(argv=None):
         return
     if argv and argv[0] in ("backup", "restore"):
         ledger_backup.main(argv)
+        return
+    if argv and argv[0] == "portal":
+        portal.main(argv[1:], default_db=app_ledger())
+        return
+    if len(argv) == 2 and argv[0] == "--transcribe-attachment":
+        from tools.media_import import transcribe_pcm
+
+        transcribe_pcm(Path(argv[1]))
         return
 
     parser = argparse.ArgumentParser(description=__doc__)

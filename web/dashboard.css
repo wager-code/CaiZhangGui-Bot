@@ -479,6 +479,50 @@ dialog { border-radius:10px; box-shadow:0 24px 64px #20252242; }
 #chat-rates-list th,#chat-rates-list td { padding-inline:clamp(8px,2.3vw,16px); white-space:normal; overflow-wrap:anywhere; }
 #chat-rates-list th:first-child { width:44%; }
 #chat-rates-list th:not(:first-child),#chat-rates-list td:not(:first-child) { text-align:right; }
+.scenario-dialog { width:min(720px,calc(100vw - 24px)); }
+.scenario-dialog .dialog-head { position:sticky; top:0; z-index:1; background:var(--paper); }
+.scenario-form,.scenario-result { display:grid; gap:10px; padding:14px 17px; }
+.scenario-form #scenario-scope { color:var(--muted); overflow-wrap:anywhere; }
+.scenario-form label { display:grid; gap:4px; }
+.scenario-form #scenario-help { color:var(--muted); font-size:12px; }
+.scenario-form button { justify-self:start; min-height:34px; }
+.scenario-status { margin:0 17px; color:var(--muted); }
+.scenario-status[data-error="true"] { color:var(--red); }
+.transfer-dialog { width:min(820px,calc(100vw - 24px)); }
+.transfer-dialog .dialog-head { position:sticky; top:0; z-index:1; background:var(--paper); }
+.transfer-dialog .scenario-status { margin-top:11px; }
+.transfer-content,.transfer-form { display:grid; gap:10px; }
+.transfer-content { padding:14px 17px; }
+.transfer-content h3 { margin:0; font-size:14px; }
+.transfer-content details { border-bottom:1px solid var(--line); padding:4px 2px 8px; }
+.transfer-content .transfer-totals,.transfer-fields { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px; }
+.transfer-fields label,.transfer-void-form label { display:grid; gap:4px; min-width:0; color:var(--muted); font-size:12px; }
+.transfer-fields :is(input,select),.transfer-form td input { width:100%; min-width:0; }
+.transfer-form table { min-width:400px; }
+.transfer-form td,.transfer-form th { padding-inline:7px; }
+.transfer-form td input { min-width:5em; min-height:35px; }
+.transfer-form button { justify-self:start; }
+.transfer-void-form { display:flex; align-items:end; flex-wrap:wrap; gap:8px; }
+.scenario-result h3 { margin:0; font-size:14px; }
+.retained-result { display:grid; gap:8px; min-width:0; }
+.recipient-select { display:grid; gap:4px; width:min(100%,240px); color:var(--muted); }
+.recipient-select select { min-width:0; }
+.recipient-dialog summary,.recipient-dialog .scenario-totals dd { overflow-wrap:anywhere; }
+.recipient-dialog .table-scroll table { min-width:380px; }
+.portal-accounts-dialog .table-scroll table { min-width:370px; }
+.portal-accounts-dialog .transfer-content > button { justify-self:start; }
+.portal-accounts-dialog #portal-account-status[data-error="true"] { color:var(--red); }
+.portal-accounts-dialog #portal-code { width:100%; font-family:monospace; }
+.scenario-result details { padding:8px 0; border-block:1px solid var(--line); }
+.scenario-result table { min-width:0; }
+.scenario-result th,.scenario-result td { padding-inline:6px; white-space:normal; overflow-wrap:anywhere; }
+.scenario-result th:not(:first-child),.scenario-result td:not(:first-child) { text-align:right; }
+.scenario-totals { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:8px; border:1px solid var(--line); border-radius:var(--radius); padding:10px; background:var(--subtle); }
+.scenario-totals dt { color:var(--muted); font-size:12px; }
+.scenario-totals dd { margin-top:3px; font-size:18px; font-weight:650; overflow-wrap:anywhere; }
+@media (max-width:555px) {
+  .scenario-totals { grid-template-columns:repeat(2,minmax(0,1fr)); }
+}
 @media (max-width:740px) {
   .page-content { padding-top:16px; }
   .page-head { align-items:flex-start; }

@@ -1,10 +1,12 @@
 """Local SQLite ledger shared by the dashboard and desktop connector."""
 
+import hashlib
 import json
 import re
 import sqlite3
 import sys
 from contextlib import contextmanager
+from decimal import localcontext
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
@@ -13,8 +15,11 @@ from engine import (
     validate_config, validate_draw, wave, with_added_play_defaults, zodiac,
 )
 from sixcount_rates import RATE_COMMAND, apply_rates, rate_sheet, read_rate_sheet
+from sixcount_import import IMPORT_LABELS, MAX_FORWARD_ITEMS
+from sixcount_scenario import simulate
+from sixcount_transfer import allocate_transfers, payment_amount, recipient_statement, transfer_request
 from sixcount_policy import (
-    STANDARD_ODDS, apply_default_payouts, prepare_order_text, rate_rows, validate_order_plays,
+    RATE_TABLE, STANDARD_ODDS, apply_default_payouts, prepare_order_text, rate_rows, validate_order_plays,
     validate_rate_keys,
 )
 from tools.recognize import recognize
@@ -28,6 +33,20 @@ CREATE TABLE IF NOT EXISTS chat (
     id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE, kind TEXT NOT NULL,
     region TEXT NOT NULL, enabled INTEGER NOT NULL, wechat_id TEXT UNIQUE,
     reply INTEGER NOT NULL, operator_id TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS portal_account (
+    id INTEGER PRIMARY KEY,
+    name TEXT NOT NULL,
+    role TEXT NOT NULL CHECK(role IN ('owner','operator','customer','recipient')),
+    code_hash TEXT NOT NULL UNIQUE,
+    chat_id INTEGER REFERENCES chat(id),
+    subject TEXT,
+    created_at TEXT NOT NULL,
+    revoked_at TEXT,
+    CHECK((role='owner' AND chat_id IS NULL AND subject IS NULL)
+       OR (role='operator' AND chat_id IS NOT NULL AND subject IS NULL)
+       OR (role='customer' AND chat_id IS NOT NULL AND subject IS NOT NULL)
+       OR (role='recipient' AND chat_id IS NULL AND subject IS NOT NULL))
 );
 CREATE TABLE IF NOT EXISTS period (
     id INTEGER PRIMARY KEY, region TEXT NOT NULL, issue TEXT NOT NULL,
@@ -46,6 +65,21 @@ CREATE TABLE IF NOT EXISTS message (
     corrected TEXT, received_at TEXT NOT NULL, status TEXT NOT NULL,
     reason TEXT, receipt TEXT, default_region TEXT NOT NULL, period_context TEXT NOT NULL, UNIQUE (chat_id, source_id)
 );
+CREATE TABLE IF NOT EXISTS message_import (
+    message_id INTEGER PRIMARY KEY REFERENCES message(id),
+    kind TEXT NOT NULL, source_label TEXT NOT NULL, source_stamp TEXT NOT NULL,
+    item_path TEXT NOT NULL, source_title TEXT NOT NULL,
+    filename TEXT, sha256 TEXT, reader TEXT, transcript TEXT
+);
+CREATE TABLE IF NOT EXISTS message_import_batch (
+    chat_id INTEGER NOT NULL REFERENCES chat(id), source_id TEXT NOT NULL, fingerprint TEXT NOT NULL,
+    PRIMARY KEY (chat_id, source_id)
+);
+CREATE TABLE IF NOT EXISTS message_import_action (
+    id INTEGER PRIMARY KEY, message_id INTEGER NOT NULL REFERENCES message_import(message_id),
+    action TEXT NOT NULL CHECK(action IN ('ignore','restore')), reason TEXT NOT NULL, changed_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS import_actions_by_message ON message_import_action(message_id, id);
 CREATE TABLE IF NOT EXISTS entry (
     id INTEGER PRIMARY KEY, message_id INTEGER NOT NULL REFERENCES message(id),
     period_id INTEGER NOT NULL REFERENCES period(id), amount TEXT NOT NULL,
@@ -57,6 +91,25 @@ CREATE TABLE IF NOT EXISTS order_change (
     before_order TEXT NOT NULL, after_order TEXT,
     PRIMARY KEY (message_id, revision)
 );
+CREATE TABLE IF NOT EXISTS outgoing_transfer (
+    id INTEGER PRIMARY KEY, request_id TEXT NOT NULL UNIQUE, request TEXT NOT NULL,
+    entry_id INTEGER NOT NULL REFERENCES entry(id), revision INTEGER NOT NULL,
+    recipient TEXT NOT NULL, created_at TEXT NOT NULL, voided_at TEXT, void_reason TEXT
+);
+CREATE INDEX IF NOT EXISTS transfer_by_entry ON outgoing_transfer(entry_id, id);
+CREATE TABLE IF NOT EXISTS outgoing_transfer_line (
+    transfer_id INTEGER NOT NULL REFERENCES outgoing_transfer(id), position INTEGER NOT NULL,
+    amount TEXT NOT NULL, item TEXT NOT NULL, basis TEXT NOT NULL,
+    PRIMARY KEY (transfer_id, position)
+);
+CREATE TABLE IF NOT EXISTS recipient_cash (
+    id INTEGER PRIMARY KEY, request_id TEXT NOT NULL UNIQUE,
+    period_id INTEGER NOT NULL REFERENCES period(id), recipient TEXT NOT NULL,
+    direction TEXT NOT NULL CHECK(direction IN ('paid', 'received')),
+    amount TEXT NOT NULL, note TEXT NOT NULL, created_at TEXT NOT NULL,
+    voided_at TEXT, void_reason TEXT
+);
+CREATE INDEX IF NOT EXISTS recipient_cash_by_period ON recipient_cash(period_id, recipient, id);
 CREATE TABLE IF NOT EXISTS draw (
     period_id INTEGER PRIMARY KEY REFERENCES period(id), numbers TEXT NOT NULL,
     draw_date TEXT NOT NULL, source TEXT NOT NULL, recorded_at TEXT NOT NULL
@@ -118,8 +171,10 @@ REPLY_SCOPE = """c.enabled=1 AND c.reply=1 AND c.name=r.chat_name AND c.wechat_i
     AND (r.operator_id IS NULL OR r.operator_id=CASE WHEN r.kind='rate' THEN g.editor_id ELSE c.operator_id END)"""
 REPLY_STATES = frozenset(REPLY_RECEIPTS)
 REVIEW_REPLY_ACTIONS = {"confirm": "sent", "retry": "queued", "cancel": "cancelled"}
-ORDER_LOOKUP_COLUMNS = """m.id, m.chat_id, c.name, m.sender, m.body, m.corrected, m.received_at, m.status, m.reason,
-    m.receipt"""
+IMPORT_REVISION = "COALESCE((SELECT MAX(a.id) FROM message_import_action a WHERE a.message_id=m.id), 0)"
+ORDER_LOOKUP_COLUMNS = f"""m.id, m.chat_id, c.name, m.sender, m.body, m.corrected, m.received_at, m.status, m.reason,
+    m.receipt, i.kind AS import_kind, i.source_label, i.source_stamp, i.source_title, i.item_path, i.filename,
+    i.sha256, i.reader, i.transcript, {IMPORT_REVISION} AS import_revision"""
 WORKSPACE_PAGE_SIZE = 50
 
 
@@ -191,6 +246,12 @@ def _checked_order(body):
     if not isinstance(body, str) or not body.strip() or len(body) > 20000:
         raise RuleError("消息正文须为 1 至 20000 字")
     return body
+
+
+def _period_context(db, source_time):
+    return {row["region"]: row["id"] for row in db.execute("""SELECT p.region, p.id FROM period p
+        LEFT JOIN period_opening s ON s.period_id=p.id
+        WHERE p.open=1 AND (? IS NULL OR COALESCE(s.opened_at, 0) <= ?)""", (source_time, source_time))}
 
 
 class Ledger:
@@ -276,6 +337,8 @@ class Ledger:
                         db.execute("DELETE FROM wechat_cursor WHERE chat_id=?", (chat_id,))
                     if rebound:
                         db.execute("DELETE FROM chat_rate WHERE chat_id=?", (chat_id,))
+                        db.execute("UPDATE portal_account SET revoked_at=? WHERE chat_id=? AND revoked_at IS NULL",
+                                   (now(), chat_id))
             except sqlite3.IntegrityError as exc:
                 raise RuleError("该会话名称或微信标识已存在") from exc
             if rate_editor_id is not None and kind == "group":
@@ -324,7 +387,7 @@ class Ledger:
             period_id = None
             kind = "report"
             if lookup:
-                message = db.execute("""SELECT id FROM message WHERE chat_id=? AND (? IS NULL OR id=?)
+                message = db.execute("""SELECT id FROM message WHERE chat_id=? AND status<>'ignored' AND (? IS NULL OR id=?)
                     ORDER BY id DESC LIMIT 1""", (chat_id, command, command)).fetchone()
                 command = str(message["id"]) if message else ""
                 kind = "lookup"
@@ -514,6 +577,7 @@ class Ledger:
     def lookup_order(self, chat_id, message_id):
         with self.connect() as db:
             row = db.execute(f"""SELECT {ORDER_LOOKUP_COLUMNS} FROM message m JOIN chat c ON c.id=m.chat_id
+                LEFT JOIN message_import i ON i.message_id=m.id
                 WHERE m.chat_id=? AND m.id=?""", (chat_id, message_id)).fetchone()
             if row is None:
                 return None
@@ -523,22 +587,30 @@ class Ledger:
 
     def search_orders(self, *, chat_id=None, text="", status="all", before=None):
         text = label(text, "查单内容", 200, optional=True)
-        if status not in ("all", "posted", "review", "void"):
+        if status not in ("all", "posted", "review", "void", "ignored"):
             raise RuleError("查单状态无效")
         number = re.fullmatch(r"[#＃]?([0-9]{1,18})", text)
         order_id = int(number[1]) if number else None
         content_query = None if number and text.startswith(("#", "＃")) else text
         with self.connect() as db:
             rows = db.execute(f"""SELECT {ORDER_LOOKUP_COLUMNS} FROM message m JOIN chat c ON c.id=m.chat_id
+                LEFT JOIN message_import i ON i.message_id=m.id
                 WHERE (? IS NULL OR m.chat_id=?) AND (?='all' OR m.status=?)
                 AND (? IS NULL OR m.id<?)
-                AND (?='' OR m.id=? OR instr(m.body, ?)>0 OR instr(m.corrected, ?)>0 OR instr(m.sender, ?)>0)
+                AND (?='' OR m.id=? OR instr(m.body, ?)>0 OR instr(m.corrected, ?)>0 OR instr(m.sender, ?)>0
+                     OR instr(i.transcript, ?)>0 OR instr(i.filename, ?)>0 OR instr(i.source_label, ?)>0)
                 ORDER BY m.id DESC LIMIT ?""",
                 (chat_id, chat_id, status, status, before, before, text, order_id,
-                 content_query, content_query, content_query,
+                 content_query, content_query, content_query, content_query, content_query, content_query,
                  WORKSPACE_PAGE_SIZE + 1)).fetchall()
             orders, next_before = _workspace_page(rows)
             _order_scopes(db, orders)
+            by_id = {order["id"]: order for order in orders if order["import_revision"]}
+            if by_id:
+                actions = db.execute(f"""SELECT message_id, action, reason, changed_at FROM message_import_action
+                    WHERE message_id IN ({','.join('?' for _ in by_id)}) ORDER BY id DESC""", tuple(by_id))
+                for action in actions:
+                    by_id[action["message_id"]].setdefault("import_actions", []).append(dict(action))
             chats = [dict(row) for row in db.execute("SELECT id,name FROM chat ORDER BY name,id")]
         return {"orders": orders, "chats": chats, "next_before": next_before}
 
@@ -607,9 +679,7 @@ class Ledger:
                     raise RuleError("消息标识冲突，请人工核对")
                 return {"id": previous["id"], "status": previous["status"], "duplicate": True}
             else:
-                period_context = {r["region"]: r["id"] for r in db.execute("""SELECT p.region, p.id FROM period p
-                    LEFT JOIN period_opening s ON s.period_id=p.id
-                    WHERE p.open=1 AND (? IS NULL OR COALESCE(s.opened_at, 0) <= ?)""", (source_time, source_time))}
+                period_context = _period_context(db, source_time)
                 default_region = chat["region"]
                 message_id = db.execute("""INSERT INTO message
                     (chat_id, source_id, sender, sender_key, body, received_at, status, default_region, period_context)
@@ -641,12 +711,95 @@ class Ledger:
                 db.execute("UPDATE message SET receipt=? WHERE id=?", (REPLY_RECEIPTS["queued"], message_id))
             return {"id": message_id, "status": "posted", "amount": parsed["total"]}
 
+    def stage_imports(self, chat_id, source_id, sender, items, *, sender_key=None, source_time=None,
+                      expected_wechat_id=None, attachment=None):
+        source_id = label(source_id, "导入来源", 200)
+        sender = label(sender, "发送者")
+        sender_key = label(sender_key or sender, "发送者标识")
+        if not 1 <= len(items) <= MAX_FORWARD_ITEMS or (attachment and len(items) != 1):
+            raise RuleError("导入的记录条数无效")
+        fingerprint = hashlib.sha256(dumps([sender_key, items, (attachment or {}).get("sha256")]).encode("utf-8")).hexdigest()
+        ids, pending = [], 0
+        with self.connect(write=True) as db:
+            _close_due_periods(db, int(datetime.now(timezone.utc).timestamp()))
+            chat = db.execute("SELECT * FROM chat WHERE id=? AND enabled=1", (chat_id,)).fetchone()
+            if chat is None or (expected_wechat_id is not None and chat["wechat_id"] != expected_wechat_id):
+                raise RuleError("该会话不在启用名单中")
+            batch = db.execute("SELECT fingerprint FROM message_import_batch WHERE chat_id=? AND source_id=?",
+                               (chat_id, source_id)).fetchone()
+            if batch is not None and batch["fingerprint"] != fingerprint:
+                raise RuleError("导入来源标识冲突，请核对原始消息")
+            if batch is None:
+                db.execute("INSERT INTO message_import_batch VALUES (?, ?, ?)", (chat_id, source_id, fingerprint))
+            context = dumps(_period_context(db, source_time))
+            for item in items:
+                kind = item["kind"]
+                if kind not in IMPORT_LABELS:
+                    raise RuleError("该导入类型暂不支持")
+                path = label(item.get("path", ""), "转发项目编号", 32, optional=True)
+                event = f"{source_id}:{path}" if path else source_id
+                body = _checked_order(item["body"])
+                matched = db.execute("""SELECT m.id, m.body, m.sender_key, i.kind, i.sha256 FROM message m
+                    LEFT JOIN message_import i ON i.message_id=m.id WHERE m.chat_id=? AND m.source_id=?""",
+                    (chat_id, event)).fetchone()
+                if matched:
+                    if ((matched["body"], matched["sender_key"], matched["kind"]) != (body, sender_key, kind)
+                            or (attachment and matched["sha256"] != attachment["sha256"])):
+                        raise RuleError("导入来源标识冲突，请核对原始消息")
+                    ids.append(matched["id"])
+                    continue
+                reading = attachment or {}
+                message_id = db.execute("""INSERT INTO message
+                    (chat_id, source_id, sender, sender_key, body, received_at, status, reason, default_region, period_context)
+                    VALUES (?, ?, ?, ?, ?, ?, 'review', ?, ?, ?)""",
+                    (chat_id, event, sender, sender_key, body, now(),
+                     reading.get("reason") or item["reason"], chat["region"], context)).lastrowid
+                db.execute("""INSERT INTO message_import VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                           (message_id, kind, item.get("label", ""), item.get("stamp", ""), path,
+                            item.get("title", ""), reading.get("filename"), reading.get("sha256"),
+                            reading.get("reader"), reading.get("transcript")))
+                ids.append(message_id)
+                pending += 1
+        return {"ids": ids, "pending": pending, "duplicates": len(ids) - pending}
+
+    def attach_import(self, message_id, kind, attachment):
+        with self.connect(write=True) as db:
+            current = db.execute("""SELECT i.kind, i.sha256, m.status, c.enabled FROM message_import i
+                JOIN message m ON m.id=i.message_id JOIN chat c ON c.id=m.chat_id WHERE m.id=?""",
+                (message_id,)).fetchone()
+            if not current or current["status"] != "review" or not current["enabled"] or current["kind"] != kind:
+                raise RuleError("这个附件待核对项不存在或类型不匹配")
+            if current["sha256"]:
+                if current["sha256"] == attachment["sha256"]:
+                    return {"id": message_id, "duplicate": True}
+                raise RuleError("该条已附加来源文件，请核对现有文本")
+            db.execute("""UPDATE message_import SET filename=?, sha256=?, reader=?, transcript=? WHERE message_id=?""",
+                       (attachment["filename"], attachment["sha256"], attachment["reader"],
+                        attachment["transcript"], message_id))
+            db.execute("UPDATE message SET reason=? WHERE id=?", (attachment["reason"], message_id))
+        return {"id": message_id, "duplicate": False}
+
     def review(self, message_id, body):
         with self.connect() as db:
             row = db.execute("SELECT * FROM message WHERE id=? AND status='review'", (message_id,)).fetchone()
             if row is None:
                 raise RuleError("待核对消息不存在")
         return self.ingest(row["chat_id"], row["source_id"], row["sender"], body, review_id=message_id)
+
+    def change_import_review(self, message_id, revision, action, reason):
+        if type(revision) is not int or revision < 0 or action not in ("ignore", "restore"):
+            raise RuleError("归档操作或版本无效")
+        reason = label(reason, "操作原因", 240)
+        before, after = ("review", "ignored") if action == "ignore" else ("ignored", "review")
+        with self.connect(write=True) as db:
+            updated = db.execute(f"""UPDATE message AS m SET status=? WHERE m.id=? AND m.status=?
+                AND EXISTS (SELECT 1 FROM message_import WHERE message_id=m.id) AND {IMPORT_REVISION}=?""",
+                                 (after, message_id, before, revision))
+            if not updated.rowcount:
+                raise RuleError("这条导入记录已变更或不存在，请刷新后核对")
+            change = db.execute("""INSERT INTO message_import_action (message_id, action, reason, changed_at)
+                VALUES (?, ?, ?, ?)""", (message_id, action, reason, now()))
+            return {"id": message_id, "state": after, "revision": change.lastrowid}
 
     def change_order(self, message_id, revision, action, reason, body=None):
         if type(revision) is not int or revision < 0:
@@ -665,6 +818,9 @@ class Ledger:
                 raise RuleError("订单已变更或不存在，请刷新后核对")
             if message["reply_state"] == "sending":
                 raise RuleError("微信回执正在发送，请稍后再处理")
+            if db.execute("""SELECT 1 FROM outgoing_transfer t JOIN entry e ON e.id=t.entry_id
+                             WHERE e.message_id=? AND t.voided_at IS NULL LIMIT 1""", (message_id,)).fetchone():
+                raise RuleError("订单有生效的飞单，请先撤销对应飞单再操作原单")
             entries = db.execute("""SELECT e.*, p.region, d.period_id AS drawn FROM entry e
                 JOIN period p ON p.id=e.period_id LEFT JOIN draw d ON d.period_id=p.id
                 WHERE e.message_id=? ORDER BY e.id""", (message_id,)).fetchall()
@@ -704,6 +860,142 @@ class Ledger:
             WHERE e.message_id=? ORDER BY e.id""", (message["id"],)).fetchall()
         return _order_version(body, updated)
 
+    def register_transfer(self, entry_id, revision, recipient, lines, request_id):
+        if type(revision) is not int or revision < 0:
+            raise RuleError("原单版本无效")
+        recipient = label(recipient, "接手人", 100)
+        requested = transfer_request(lines)
+        request = dumps({"entry": entry_id, "revision": revision, "recipient": recipient, "lines": requested})
+        with self.connect(write=True) as db:
+            previous = db.execute("SELECT id, request FROM outgoing_transfer WHERE request_id=?", (request_id,)).fetchone()
+            if previous:
+                if previous["request"] != request:
+                    raise RuleError("飞单登记标识重复，请刷新后重试")
+                return {"id": previous["id"], "duplicate": True}
+            entry = _transfer_entry(db, entry_id)
+            if entry["status"] != "posted" or entry["revision"] != revision:
+                raise RuleError("原单已变更，请刷新后核对")
+            if entry["drawn"]:
+                raise RuleError("该期已开奖，飞单记录已锁定")
+            items = json.loads(entry["items"])
+            lines = allocate_transfers(items, requested, _transferred_amounts(db, entry_id))
+            transfer_id = db.execute("""INSERT INTO outgoing_transfer
+                (request_id, request, entry_id, revision, recipient, created_at) VALUES (?, ?, ?, ?, ?, ?)""",
+                (request_id, request, entry_id, revision, recipient, now())).lastrowid
+            basis = json.loads(entry["config"])
+            db.executemany("INSERT INTO outgoing_transfer_line VALUES (?, ?, ?, ?, ?)",
+                           ((transfer_id, position, item["amount"], dumps(item),
+                             dumps(item.get("basis_snapshot", basis))) for position, item in lines))
+        return {"id": transfer_id, "duplicate": False}
+
+    def void_transfer(self, transfer_id, reason):
+        reason = label(reason, "撤销原因", 240)
+        with self.connect(write=True) as db:
+            transfer = db.execute("SELECT * FROM outgoing_transfer WHERE id=?", (transfer_id,)).fetchone()
+            if transfer is None:
+                raise RuleError("飞单不存在")
+            if transfer["voided_at"]:
+                if transfer["void_reason"] == reason:
+                    return {"id": transfer_id, "duplicate": True}
+                raise RuleError("此飞单已撤销")
+            if _transfer_entry(db, transfer["entry_id"])["drawn"]:
+                raise RuleError("该期已开奖，飞单记录已锁定")
+            db.execute("UPDATE outgoing_transfer SET voided_at=?, void_reason=? WHERE id=?",
+                       (now(), reason, transfer_id))
+        return {"id": transfer_id, "duplicate": False}
+
+    def transfer_history(self, entry_id):
+        with self.connect() as db:
+            entry = _transfer_entry(db, entry_id)
+            moved = _transferred_amounts(db, entry_id)
+            items = json.loads(entry["items"])
+            transfers = [dict(row) | {"lines": []} for row in db.execute("""
+                SELECT id, recipient, created_at, voided_at, void_reason FROM outgoing_transfer
+                WHERE entry_id=? ORDER BY id DESC""", (entry_id,))]
+            by_id = {record["id"]: record for record in transfers}
+            for row in db.execute("""SELECT l.transfer_id, l.position, l.item FROM outgoing_transfer_line l
+                                     JOIN outgoing_transfer t ON t.id=l.transfer_id
+                                     WHERE t.entry_id=? ORDER BY l.position""", (entry_id,)):
+                by_id[row["transfer_id"]]["lines"].append({"position": row["position"], **json.loads(row["item"])})
+        names = ({row["id"]: row["name"] for row in self.catalog}
+                 | {key: name for key, (name, _) in RATE_TABLE.items()})
+        return {
+            "message_id": entry["message_id"], "region": REGIONS[entry["region"]], "issue": entry["issue"],
+            "revision": entry["revision"], "editable": entry["status"] == "posted" and not entry["drawn"],
+            "items": [
+                {"position": position, "name": names.get(item["key"], item["key"]), "content": item["content"],
+                 "amount": item["amount"], "odds": item["odds"], "rebate": item["rebate"],
+                 "available": _transfer_balance((item["amount"],), (moved.get(position, 0),))}
+                for position, item in enumerate(items, 1)
+            ],
+            "transfers": transfers, "allocated": _transfer_balance(moved.values()),
+            "retained": _transfer_balance((item["amount"] for item in items), moved.values()),
+        }
+
+    def recipient_workspace(self, period_id, recipient=None):
+        if recipient is not None:
+            recipient = label(recipient, "接手人", 100)
+        with self.connect() as db:
+            period = db.execute("""SELECT p.id, p.region, p.issue, d.numbers FROM period p
+                LEFT JOIN draw d ON d.period_id=p.id WHERE p.id=?""", (period_id,)).fetchone()
+            if period is None:
+                raise RuleError("期号不存在")
+            recipients = [row["recipient"] for row in db.execute("""SELECT t.recipient FROM outgoing_transfer t
+                JOIN entry e ON e.id=t.entry_id WHERE e.period_id=?
+                UNION SELECT recipient FROM recipient_cash WHERE period_id=? ORDER BY recipient""",
+                (period_id, period_id))]
+            selected = recipient if recipient is not None else next(iter(recipients), None)
+            if selected is not None and selected not in recipients:
+                raise RuleError("本期找不到该接手人")
+            transfers = _period_transfers(db, period_id, recipient=selected, include_voided=True) if selected else []
+            payments = [dict(row) for row in db.execute("""SELECT id, direction, amount, note, created_at,
+                voided_at, void_reason FROM recipient_cash WHERE period_id=? AND recipient=? ORDER BY id DESC""",
+                (period_id, selected))]
+        numbers = json.loads(period["numbers"]) if period["numbers"] is not None else None
+        names = self._transfer_play_names()
+        return {
+            "period": {"id": period["id"], "region": REGIONS[period["region"]], "issue": period["issue"]},
+            "numbers": numbers, "recipients": recipients, "selected": selected,
+            "statement": recipient_statement(transfers, payments, numbers, names) if selected else None,
+        }
+
+    def record_recipient_cash(self, period_id, recipient, direction, amount, note, request_id):
+        if direction not in ("received", "paid"):
+            raise RuleError("请选择收款或付款")
+        recipient = label(recipient, "接手人", 100)
+        amount = payment_amount(amount)
+        note = label(note, "往来说明", 240)
+        fields = (period_id, recipient, direction, amount, note)
+        with self.connect(write=True) as db:
+            previous = db.execute("""SELECT id, period_id, recipient, direction, amount, note
+                FROM recipient_cash WHERE request_id=?""", (request_id,)).fetchone()
+            if previous is not None:
+                if tuple(previous)[1:] != fields:
+                    raise RuleError("往来登记标识重复，请刷新后重试")
+                return {"id": previous["id"], "duplicate": True}
+            if not db.execute("""SELECT 1 FROM outgoing_transfer t JOIN entry e ON e.id=t.entry_id
+                WHERE e.period_id=? AND t.recipient=? LIMIT 1""", (period_id, recipient)).fetchone():
+                raise RuleError("本期找不到该接手人")
+            payment_id = db.execute("""INSERT INTO recipient_cash
+                (period_id, recipient, direction, amount, note, request_id, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?)""", (*fields, request_id, now())).lastrowid
+        return {"id": payment_id, "duplicate": False}
+
+    def void_recipient_cash(self, payment_id, reason):
+        reason = label(reason, "撤销原因", 240)
+        with self.connect(write=True) as db:
+            payment = db.execute("SELECT voided_at, void_reason FROM recipient_cash WHERE id=?",
+                                 (payment_id,)).fetchone()
+            if payment is None:
+                raise RuleError("往来记录不存在")
+            if payment["voided_at"] is not None:
+                if payment["void_reason"] == reason:
+                    return {"id": payment_id, "duplicate": True}
+                raise RuleError("此笔往来已撤销")
+            db.execute("UPDATE recipient_cash SET voided_at=?, void_reason=? WHERE id=?",
+                       (now(), reason, payment_id))
+        return {"id": payment_id, "duplicate": False}
+
     def store_draw(self, period_id, numbers, draw_date, source, *, expected_issue=None, expected_region=None):
         validate_draw(numbers)
         draw_date = date_key(draw_date)
@@ -740,6 +1032,34 @@ class Ledger:
                 SELECT id, ?, ? FROM period WHERE id=? AND NOT EXISTS (SELECT 1 FROM draw WHERE period_id=?)""",
                 (now(), problem, period_id, period_id))
 
+    def scenario_risk(self, period_id, chat_id, numbers):
+        validate_draw(numbers)
+        with self.connect() as db:
+            current = db.execute("SELECT id, region, issue FROM period WHERE id=?", (period_id,)).fetchone()
+            if current is None:
+                raise RuleError("期号不存在")
+            chat = db.execute("SELECT name FROM chat WHERE id=?", (chat_id,)).fetchone() if chat_id else None
+            if chat_id is not None and chat is None:
+                raise RuleError("会话不存在")
+            rows = db.execute("""SELECT e.id, e.items, e.config, m.chat_id, m.sender_key, m.sender
+                FROM entry e JOIN message m ON m.id=e.message_id
+                WHERE e.period_id=? AND m.status='posted' AND (? IS NULL OR m.chat_id=?)
+                ORDER BY e.id DESC""", (period_id, chat_id, chat_id)).fetchall()
+            transfers = _period_transfers(db, period_id, chat_id=chat_id)
+        if not rows:
+            raise RuleError("这个账期和会话范围暂无入账订单")
+        orders = [{"id": row["id"], "items": json.loads(row["items"]), "snapshot": json.loads(row["config"]),
+                   "client_id": (row["chat_id"], row["sender_key"]), "client_name": row["sender"]} for row in rows]
+        return simulate(orders, numbers, self._transfer_play_names(), transfers) | {
+            "period": dict(current) | {"region": REGIONS[current["region"]]},
+            "chat": chat["name"] if chat else None,
+            "orders": len(orders),
+        }
+
+    def _transfer_play_names(self):
+        return ({row["id"]: row["name"] for row in self.catalog}
+                | {key: name for key, (name, _) in RATE_TABLE.items()})
+
     def overview(self, period_id=None, chat_id=None):
         with self.connect() as db:
             periods = [dict(row) for row in db.execute("""SELECT p.id, p.region, p.issue, p.draw_date, s.cutoff_at,
@@ -766,7 +1086,10 @@ class Ledger:
                 JOIN chat c ON c.id=m.chat_id WHERE (? IS NULL OR m.chat_id=?) AND EXISTS (
                     SELECT 1 FROM entry e WHERE e.message_id=v.message_id AND e.period_id=?)
                 ORDER BY v.rowid DESC LIMIT 100""", (chat_id, chat_id, current["id"] if current else None)).fetchall()
-            pending = [dict(row) for row in db.execute("""SELECT m.*, c.name FROM message m JOIN chat c ON m.chat_id=c.id
+            pending = [dict(row) for row in db.execute(f"""SELECT m.*, c.name, i.kind AS import_kind,
+                i.source_label, i.source_stamp, i.source_title, i.item_path, i.filename, i.sha256, i.reader, i.transcript,
+                {IMPORT_REVISION} AS import_revision
+                FROM message m JOIN chat c ON m.chat_id=c.id LEFT JOIN message_import i ON i.message_id=m.id
                 WHERE m.status='review' AND (? IS NULL OR m.chat_id=?) ORDER BY m.id DESC LIMIT 100""", (chat_id, chat_id))]
             selected_draw = db.execute("SELECT * FROM draw WHERE period_id=?", (current["id"],)).fetchone() if current else None
             draw_check = db.execute("SELECT checked_at, problem FROM draw_check WHERE period_id=?",
@@ -803,6 +1126,55 @@ class Ledger:
 def _order_receipt_state(db, message_id, state):
     if message_id is not None:
         db.execute("UPDATE message SET receipt=? WHERE id=?", (REPLY_RECEIPTS[state], message_id))
+
+
+def _transfer_entry(db, entry_id):
+    row = db.execute("""SELECT e.message_id, e.items, e.config, m.status, p.region, p.issue,
+        d.period_id IS NOT NULL AS drawn,
+        COALESCE((SELECT MAX(revision) FROM order_change WHERE message_id=m.id), 0) AS revision
+        FROM entry e JOIN message m ON m.id=e.message_id JOIN period p ON p.id=e.period_id
+        LEFT JOIN draw d ON d.period_id=p.id WHERE e.id=?""", (entry_id,)).fetchone()
+    if row is None:
+        raise RuleError("原单明细不存在")
+    return row
+
+
+def _period_transfers(db, period_id, *, chat_id=None, recipient=None, include_voided=False):
+    records = {}
+    for row in db.execute("""SELECT t.id, t.entry_id, t.recipient, t.created_at, t.voided_at, t.void_reason,
+            m.id AS message_id, c.name AS chat, l.position, l.item, l.basis
+        FROM outgoing_transfer t JOIN outgoing_transfer_line l ON l.transfer_id=t.id
+        JOIN entry e ON e.id=t.entry_id JOIN message m ON m.id=e.message_id JOIN chat c ON c.id=m.chat_id
+        WHERE e.period_id=? AND (? IS NULL OR m.chat_id=?) AND (? IS NULL OR t.recipient=?)
+            AND (? OR (t.voided_at IS NULL AND m.status='posted'))
+        ORDER BY t.id DESC, l.position""", (period_id, chat_id, chat_id, recipient, recipient, include_voided)):
+        transfer_id = row["id"]
+        if transfer_id not in records:
+            records[transfer_id] = {field: row[field] for field in (
+                "id", "entry_id", "recipient", "message_id", "chat", "created_at", "voided_at", "void_reason")}
+            records[transfer_id]["lines"] = []
+        item = json.loads(row["item"])
+        item["basis_snapshot"] = json.loads(row["basis"])
+        item["position"] = row["position"]
+        records[transfer_id]["lines"].append(item)
+    return list(records.values())
+
+
+def _transferred_amounts(db, entry_id):
+    moved = {}
+    with localcontext() as context:
+        context.prec = 80
+        for row in db.execute("""SELECT l.position, l.amount FROM outgoing_transfer_line l
+            JOIN outgoing_transfer t ON t.id=l.transfer_id WHERE t.entry_id=? AND t.voided_at IS NULL""", (entry_id,)):
+            position = row["position"]
+            moved[position] = moved.get(position, 0) + dec(row["amount"])
+    return moved
+
+
+def _transfer_balance(credits, debits=()):
+    with localcontext() as context:
+        context.prec = 80
+        return fmt(sum(dec(value) for value in credits) - sum(dec(value) for value in debits))
 
 
 def _workspace_page(rows):

@@ -16,6 +16,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "src"), str(ROOT)]
 
 from engine import RuleError
+from sixcount_import import FORWARD_TYPE, IMPORT_LABELS, attachment_item, forward_items
 from sixcount_ledger import DEFAULT_DB, REGIONS, Ledger
 from sixcount_rates import RATE_COMMAND, WECHAT_TEXT_LIMIT, is_rate_sheet
 from sixcount_report import bet_report_image, report_detail, report_images, report_money, text_bet_report
@@ -24,9 +25,10 @@ from tools.wechat_background import BackgroundChat, load_sdk
 from tools.wechat_desktop import ForegroundChat
 from tools.wechat_tray import ListenerHealth, WindowsTray, wechat_process
 
-COMMANDS = {"报表", "图片报表", "总结", "图片总结"}
+COMMANDS = {"报表", "图片报表", "总结", "图片总结", "帮助", "菜单", "状态", "汇总", "总数", "查开奖"}
 LOOKUP_COMMAND = re.compile(r"查单(?:[ \t]*[#＃]?([0-9]{1,18}))?")
 WECHAT_PAGE_SIZE = 200
+MESSAGE_TYPES = {"文本": "text", "图片": "image", "语音": "voice", "文件/链接/卡片": "app"}
 
 
 def report_lines(data, command):
@@ -34,6 +36,22 @@ def report_lines(data, command):
         return text_bet_report(data)
     period, orders = data["period"], data["orders"]
     title = f"{REGIONS[period['region']]} {period['issue']} · {command}"
+    if command in ("汇总", "总数"):
+        lines = [f"本会话入账 {data['total']} · 共 {len(orders)} 笔"]
+        if data["settlement"]:
+            total = data["settlement"]["total"]
+            lines.append(f"赔付 {report_money(total['payout'])} · 返水 {report_money(total['rebate'])} · 净额 {report_money(total['net'])}")
+        return title, lines
+    if command == "状态":
+        state = "已开奖" if data["draw"] else ("收录中" if period["open"] else "已截止")
+        pending = len(data["pending"])
+        return title, [f"本期 {state}", f"本会话已入账 {len(orders)} 笔 · 待核对 {pending}{'+' if pending == 100 else ''} 条"]
+    if command == "查开奖":
+        draw = data["draw"]
+        if draw is None:
+            return title, ["该期尚未录入开奖。"]
+        regular = " ".join(f"{n:02d}" for n in draw["numbers"][:6])
+        return title, [f"{draw['draw_date']} · {regular} · 特码 {draw['numbers'][6]:02d}", f"来源 {draw['source']}"]
     lines = [f"统计金额 {data['total']} · 共 {len(orders)} 笔"]
     if not data["settlement"]:
         lines.append("该期尚未录入开奖。")
@@ -72,7 +90,7 @@ def _text_report_parts(title, lines):
 
 def order_reply(ledger, job):
     order = ledger.lookup_order(job["chat_id"], int(job["content"])) if job["content"] else None
-    if order is None:
+    if order is None or order["status"] == "ignored":
         return "查单", ["本会话找不到对应记录。发「查单」看最近一条，或发「查单 #单号」。"]
     state = {"posted": "已入账", "review": "待核对", "void": "已撤单"}[order["status"]]
     lines = [f"{scope['region']} {scope['issue']} 期 · 金额 {scope['amount']}" for scope in order["scopes"]]
@@ -80,6 +98,8 @@ def order_reply(ledger, job):
         lines.append(f"原因 {order['reason']}")
     if order["receipt"]:
         lines.append(order["receipt"])
+    if order["import_kind"]:
+        lines.append(f"来源 {IMPORT_LABELS[order['import_kind']]}")
     for caption, body in (("原文", order["body"]), ("修正后", order["corrected"])):
         if body:
             lines.append(f"{caption} {body[:240]}{'…（完整内容见工作台）' if len(body) > 240 else ''}")
@@ -105,6 +125,25 @@ def message_text(msg, is_group):
     return text
 
 
+def import_message(ledger, room_id, expected, event, msg, timestamp, sender, is_group):
+    if msg.type in ("image", "voice"):
+        items = [attachment_item(msg.type)]
+    elif msg.type == "app" and isinstance(msg.content, str):
+        text = message_text(msg, is_group)
+        if not FORWARD_TYPE.search(text):
+            return
+        try:
+            items = forward_items(text)
+        except RuleError as error:
+            items = [{"kind": "forward", "body": "【微信合并转发待核对】", "reason": str(error)}]
+        if not items:
+            return
+    else:
+        return
+    ledger.stage_imports(room_id, event, getattr(msg, "sender", None) or sender, items,
+                         sender_key=sender, source_time=timestamp, expected_wechat_id=expected)
+
+
 def callback(ledger, binding, start_time, *, reply_account=None, health=None):
     room_id, expected = binding["id"], binding["wechat_id"]
     name = binding["name"]
@@ -120,14 +159,19 @@ def callback(ledger, binding, start_time, *, reply_account=None, health=None):
             return
         if health is not None:
             health.message(received, expected)
-        if getattr(msg, "type", None) != "text" or not isinstance(getattr(msg, "content", None), str):
-            return
         sender = getattr(msg, "sender_wxid", None) or (expected if binding["kind"] == "friend" else None)
         if not sender:
             return
-        text = message_text(msg, is_group=binding["kind"] == "group")
         shard = getattr(msg, "shard", "")
         event = f"wechat:{seq}:{local_id}" + (f":{shard}" if shard else "")
+        message_type = getattr(msg, "type", None)
+        is_group = binding["kind"] == "group"
+        if message_type in ("image", "voice", "app"):
+            import_message(ledger, room_id, expected, event, msg, received, sender, is_group)
+            return
+        if message_type != "text" or not isinstance(getattr(msg, "content", None), str):
+            return
+        text = message_text(msg, is_group)
         if text == RATE_COMMAND or is_rate_sheet(text):
             if reply_account and binding["kind"] == "group":
                 ledger.queue_wechat_rate(room_id, expected, sender, event, reply_account, text)
@@ -194,10 +238,13 @@ def poll_conversation(db, ledger, room, account_id, *, reply=False, health=None)
         sender = row.get("sender_username")
         if not sender or sender == account_id or row["type"] == "系统消息":
             continue
-        if display_names is None and row["type"] == "文本":
+        message_type = MESSAGE_TYPES.get(row["type"])
+        if not message_type:
+            continue
+        if display_names is None:
             display_names = db.nickname_map()
         msg = SimpleNamespace(
-            attr="friend", type="text" if row["type"] == "文本" else "other",
+            attr="friend", type=message_type,
             sender=(display_names or {}).get(sender) or sender, sender_wxid=sender,
             content=row["content"], create_time=row["create_time"],
             sort_seq=row["sort_seq"], local_id=row["local_id"], shard=row.get("shard", ""),
@@ -267,6 +314,15 @@ def dispatch_one(ledger, account_id, sender, *, background=False):
             result = send(text=job["content"])
         elif job["kind"] == "lookup":
             result = send_text(*order_reply(ledger, job))
+        elif job["content"] in ("帮助", "菜单"):
+            result = send_text("本会话查账指令", [
+                "汇总 · 入账金额和笔数",
+                "查单 或 查单 #单号 · 本会话订单",
+                "报表 或 图片报表 · 特码逐号风险",
+                "总结 或 图片总结 · 本期结算",
+                "查开奖 · 已保存的开奖号码",
+                "状态 · 本期收录状态",
+            ])
         elif job["period_id"] is None:
             result = send(text="当前地区尚未创建期号。")
         else:

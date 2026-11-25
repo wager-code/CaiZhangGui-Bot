@@ -1,0 +1,12 @@
+# Keep the SHA-256-verified imports in knowledge/provenance.json byte-for-byte.
+/data/** -text
+/docs/caizhanggui/** -text
+/knowledge/recognition/样例.json -text
+/knowledge/recognition/补测样例.json -text
+/knowledge/recognition/分类案例.json -text
+/knowledge/recognition/用户确认玩法案例.json -text
+/src/engine.py -text
+/src/input_compat.py -text
+/src/number_categories.py -text
+/src/original_text_formats.py -text
+/src/recognition_review.py -text

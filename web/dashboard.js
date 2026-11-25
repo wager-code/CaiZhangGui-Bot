@@ -24,7 +24,10 @@ const contexts = {
 };
 const connectionLabels = {online:'收录在线', client_offline:'电脑微信未运行', stopped:'连接器未运行',
   checking:'正在检查', reconnecting:'等待重连', read_error:'读取失败', timeout:'读库超时', disabled:'已停用', unbound:'未绑定'};
-const orderLabels = {posted:'已入账', review:'待核对', void:'已撤单'};
+const orderLabels = {posted:'已入账', review:'待核对', void:'已撤单', ignored:'非订单'};
+const importLabels = {forward:'合并转发', image:'图片', voice:'语音'};
+const attachmentTypes = {image:'.png,.jpg,.jpeg,.bmp,.webp', voice:'.wav,.mp3,.m4a,.ogg,.opus,.flac,.silk,.aud,.amr'};
+const attachmentLimit = 12 * 1024 * 1024;
 const replyLabels = {queued:'待发送', sending:'发送中', unknown:'待核对', sent:'已确认', cancelled:'已取消'};
 const replyActions = {confirm:'确认已送达', retry:'核对后重试', cancel:'停止发送'};
 const workspaceState = {
@@ -35,11 +38,23 @@ const periodFilter = $('period-filter');
 const chatFilter = $('chat-filter');
 const dialog = $('editor');
 const chatRatesDialog = $('chat-rates-dialog');
+const scenarioDialog = $('scenario-dialog');
+const scenarioForm = $('scenario-form');
+const transferDialog = $('transfer-dialog');
+const recipientDialog = $('recipient-dialog');
+const portalAccountsDialog = $('portal-accounts-dialog');
+const portalAccountForm = $('portal-account-form');
 let state, editorMode, editingId, editingRevision, editingReply, editorPeriod, submissionId, selectedRisk, sequence = 0;
 let activeTab = 'overview';
 let overviewHealth, entriesExpanded = false;
 let riskView = 'grid';
 let chatRatesRequest = 0;
+let scenarioRequest = 0;
+let scenarioScope;
+let transferScope;
+let recipientScope;
+let portalSubjectRequest = 0;
+let portalAccountBusy = false;
 const initialPeriod = new URLSearchParams(location.search).get('period') || '';
 
 function option(value, label, selected) {
@@ -104,6 +119,8 @@ function render(chat) {
   document.querySelector('[data-action="close-period"]').hidden = !period?.open;
   document.querySelector('[data-action="image"]').disabled = !draw || !orders.length;
   document.querySelector('[data-action="image-bet"]').disabled = !period;
+  document.querySelector('[data-action="scenario"]').disabled = !period || !orders.length;
+  document.querySelector('[data-action="recipient"]').disabled = !period;
   $('review-count').textContent = pending.length ? String(pending.length) + (pending.length === 100 ? '+' : '') : '';
   renderContext();
   renderDraw(period, draw);
@@ -126,7 +143,8 @@ function render(chat) {
   $('entries').innerHTML = visibleOrders.length ? table(['来源 / 原文', '金额', '回执', '命中及赔付'], visibleOrders.map((o) => {
     const hits = lines.get(o.id) || [];
     const summary = o.corrected || o.body;
-    const controls = o.editable ? `<div class="actions order-tools"><button type="button" data-action="amend" data-id="${o.message_id}">改单</button><button class="quiet" type="button" data-action="void" data-id="${o.message_id}">撤单</button></div>` : '';
+    const edits = o.editable ? `<button type="button" data-action="amend" data-id="${o.message_id}">改单</button><button class="quiet" type="button" data-action="void" data-id="${o.message_id}">撤单</button>` : '';
+    const controls = `<div class="actions order-tools"><button type="button" data-action="transfer" data-id="${o.id}">${o.editable ? '飞单登记' : '查看飞单'}</button>${edits}</div>`;
     const receipt = o.receipt ? statusLabel(o.receipt.replace(/^回执/, ''), o.receipt.includes('待') ? 'warning' : 'normal') : '—';
     return `<tr><td><strong>${safe(o.name)}</strong><span class="metadata">${safe(o.client_name)} · ${timestamps.format(new Date(o.received_at))} · #${o.message_id}</span><details><summary class="text-block">${safe(summary.split('\n')[0].slice(0, 42))}${summary.length > 42 || summary.includes('\n') ? '…' : ''}</summary><div class="text-block">${safe(o.body)}</div>${o.corrected ? `<p class="metadata text-block">修正后 ${safe(o.corrected)}</p>` : ''}${controls}</details></td><td class="money align-right">${amount(o.amount)}</td><td>${receipt}</td><td>${hits.length ? hitsText(hits) : '<span class="muted">' + (draw ? '未中' : '待开奖') + '</span>'}</td></tr>`;
   })) : empty(period ? '该期暂无入账记录。' : '先新建期号，并在会话名单中启用需要统计的好友或群。');
@@ -260,11 +278,26 @@ async function loadOverviewHealth() {
 
 function renderLists() {
   const {pending, chats} = state;
-  $('pending').innerHTML = pending.length ? table(['会话 / 发送者', '原文', '待核对原因', '操作'], pending.map((m) => `<tr><td>${safe(m.name)}<span class="metadata">${safe(m.sender)}</span></td><td class="text-block">${safe(m.body)}${m.corrected ? `<p class="metadata text-block">上次核对 ${safe(m.corrected)}</p>` : ''}</td><td>${safe(m.reason)}</td><td><button type="button" data-action="review" data-id="${m.id}">核对</button></td></tr>`)) : empty('没有待核对的消息。');
+  $('pending').innerHTML = pending.length ? table(['会话 / 发送者', '原文与来源', '待核对原因', '操作'], pending.map((m) => {
+    const attach = attachmentTypes[m.import_kind] && !m.sha256
+      ? `<button type="button" class="quiet" data-action="import-attach" data-id="${m.id}">补传附件</button>` : '';
+    const ignore = m.import_kind ? `<button type="button" class="quiet" data-action="ignore-import" data-id="${m.id}">标为非订单</button>` : '';
+    return `<tr><td>${safe(m.name)}<span class="metadata">${safe(m.sender)}</span></td>
+      <td class="text-block">${safe(m.body)}${importSource(m)}${m.corrected ? `<p class="metadata text-block">上次核对 ${safe(m.corrected)}</p>` : ''}</td>
+      <td>${safe(m.reason)}</td><td><div class="actions"><button type="button" data-action="review" data-id="${m.id}">核对</button>${attach}${ignore}</div></td></tr>`;
+  })) : empty('没有待核对的消息。');
   $('chat-list').innerHTML = chats.length ? table(['会话', '类型', '默认地区', '微信标识', '状态 / 回执', '操作'], chats.map((c) => {
     const rates = c.kind === 'group' ? `<button type="button" class="quiet" data-action="chat-rates" data-id="${c.id}">查看费率</button>` : '';
     return `<tr><td><strong>${safe(c.name)}</strong></td><td>${c.kind === 'group' ? '群聊' : '好友'}</td><td>${state.regions[c.region]}</td><td class="text-block">${safe(c.wechat_id || '仅手动录入')}</td><td>${c.enabled ? '已启用' : '已停用'} · ${c.reply ? '回执开启' : '回执关闭'}</td><td><div class="actions chat-actions">${rates}<button type="button" data-action="chat" data-id="${c.id}">编辑</button></div></td></tr>`;
   })) : empty('尚未添加会话。新会话默认停用。');
+}
+
+function importSource(row) {
+  if (!row.import_kind) return '';
+  const source = [importLabels[row.import_kind], row.source_title, row.item_path ? `项目 ${row.item_path}` : '', row.source_label,
+    row.source_stamp, row.filename].filter(Boolean).join(' · ');
+  const transcript = row.transcript ? `<p class="metadata text-block">${safe(row.reader)}\n${safe(row.transcript)}</p>` : '';
+  return `<p class="metadata text-block">${safe(source)}</p>${transcript}`;
 }
 
 async function openChatRates(id) {
@@ -299,24 +332,421 @@ function stamp(value) {
   return workspaceTimestamps.format(new Date(typeof value === 'number' ? value * 1000 : value));
 }
 
+function scenarioStatus(message, error = false) {
+  const status = $('scenario-status');
+  status.textContent = message;
+  status.dataset.error = String(error);
+  status.hidden = !message;
+}
+
+function openScenario() {
+  const {period, draw, chats, regions} = state;
+  const chat = chats.find((room) => String(room.id) === chatFilter.value);
+  scenarioScope = {period_id:period.id, chat:chat?.id};
+  scenarioRequest += 1;
+  $('scenario-scope').textContent = [regions[period.region], `第 ${period.issue} 期`, chat?.name || '全部会话'].join(' · ');
+  scenarioForm.elements.numbers.value = draw?.numbers.map(two).join(' ') || '';
+  scenarioForm.querySelector('button[type="submit"]').disabled = false;
+  $('scenario-results').replaceChildren();
+  scenarioStatus('');
+  scenarioDialog.showModal();
+}
+
+function riskRange(bound, subject) {
+  return bound.proven ? `${subject}已证实为 ${signedMoney.format(bound.worst_found)}。`
+    : `${subject}在 ${signedMoney.format(bound.lower_bound)} 至 ${signedMoney.format(bound.worst_found)} 之间。`;
+}
+
+function retainedRisk(data) {
+  if (!data) return '';
+  const figures = [['自留本金', data.principal], ['预计回收赔付', data.payout_recovery],
+                   ['预计回收返水', data.rebate_recovery], ['自留试算净额', data.net]];
+  const stats = figures.map(([label, value]) => `<div><dt>${label}</dt><dd class="money ${Number(value) < 0 ? 'negative' : ''}">${currency(value)}</dd></div>`).join('');
+  const worst = data.fixed_regular.worst;
+  const global = data.global;
+  const rows = [...data.fixed_regular.results].sort((a, b) => Number(a.net) - Number(b.net) || a.special - b.special)
+    .map(({special, recovery, payout, net}) => `<tr><td>${two(special)}</td><td>${currency(recovery)}</td><td>${currency(payout)}</td><td>${signedMoney.format(net)}</td></tr>`);
+  return `<section class="retained-result" aria-labelledby="retained-title">
+    <h3 id="retained-title">飞单后自留试算</h3>
+    <dl class="scenario-totals">${stats}</dl>
+    <p>赔付敞口 ${currency(data.payout)} · 固定平码最差 <strong>特码 ${two(worst.special)} · ${signedMoney.format(worst.net)}</strong></p>
+    <p>${riskRange(global, '全局最差自留净额')} 已找到的最差情景为 ${numbersText(global.numbers.slice(0, 6))} + ${two(global.numbers[6])}。</p>
+    <p class="muted">按已登记的接手人赔率和返水试算。接手方的舍入和独立佣金待确认。</p>
+    <details><summary>查看固定平码的自留结果</summary>${table(['特码', '预计回收赔付', '赔付敞口', '自留净额'], rows)}</details></section>`;
+}
+
+function renderScenario(result) {
+  const {total, plays, fixed_regular:fixed, global:bound} = result;
+  const figures = [['入账金额', total.bet], ['预计赔付', total.payout], ['返水', total.rebate], ['预计净额', total.net]];
+  const stats = figures.map(([label, value]) => `<div><dt>${label}</dt><dd class="money ${Number(value) < 0 ? 'negative' : ''}">${currency(value)}</dd></div>`).join('');
+  const rows = plays.map(({name, amount, payout, hits}) => `<tr><td>${safe(name)}</td><td>${currency(amount)}</td><td>${hits}</td><td>${currency(payout)}</td></tr>`);
+  const scenarios = [...fixed.results].sort((a, b) => Number(a.net) - Number(b.net) || a.special - b.special);
+  const comparison = scenarios.map(({special, payout, net}) => `<tr><td>${two(special)}</td><td>${currency(payout)}</td><td class="${Number(net) < 0 ? 'negative' : ''}">${signedMoney.format(net)}</td></tr>`);
+  const range = riskRange(bound, '全局最差净额');
+  $('scenario-results').innerHTML = `<section class="scenario-result" aria-label="试算结果">
+    <h3>模拟号码 ${numbersText(result.numbers.slice(0, 6))} + ${two(result.numbers[6])}</h3>
+    <dl class="scenario-totals">${stats}</dl>
+    <p>固定六个平码，共查 ${fixed.results.length} 个特码。最差为 <strong>特码 ${two(fixed.worst.special)} · ${signedMoney.format(fixed.worst.net)}</strong>。</p>
+    <p class="muted">${range}</p>
+    <p class="muted">已试算 ${bound.evaluated} 组七球。找到的最差情景为 ${numbersText(bound.numbers.slice(0, 6))} + ${two(bound.numbers[6])}。</p>
+    <details><summary>查看固定平码的全部结果</summary>${table(['特码', '预计赔付', '预计净额'], comparison)}</details>
+    ${retainedRisk(result.retained)}
+    <h3>玩法明细</h3>
+    ${table(['玩法', '金额', '命中明细数', '舍入前赔付'], rows)}</section>`;
+}
+
+async function runScenario(event) {
+  event.preventDefault();
+  const raw = scenarioForm.elements.numbers.value.normalize('NFKC').trim();
+  const numbers = /^\d{1,2}(?:[. ,，、-]+\d{1,2}){6}$/.test(raw) ? raw.match(/\d+/g).map(Number) : [];
+  const results = $('scenario-results');
+  results.replaceChildren();
+  if (numbers.length !== 7 || new Set(numbers).size !== 7 || numbers.some(n => n < 1 || n > 49)) {
+    scenarioStatus('请输入 7 个互不相同的 01–49 号码。', true);
+    return;
+  }
+  const request = ++scenarioRequest;
+  const submit = event.submitter;
+  submit.disabled = true;
+  scenarioStatus('正在试算…');
+  try {
+    const data = await api('/api/scenario-risk', {...scenarioScope, numbers});
+    if (request === scenarioRequest && scenarioDialog.open) {
+      renderScenario(data);
+      scenarioStatus(`已试算 ${data.orders} 笔入账订单。`);
+    }
+  } catch (error) {
+    if (request === scenarioRequest && scenarioDialog.open) scenarioStatus(error.message, true);
+  } finally {
+    if (request === scenarioRequest) submit.disabled = false;
+  }
+}
+
+function transferStatus(text, error = false) {
+  const status = $('transfer-status');
+  status.textContent = text;
+  status.dataset.error = String(error);
+  status.hidden = !text;
+}
+
+function renderTransfer(data) {
+  const allocationRows = data.items.map((item) => `<tr><td>${item.position}. ${safe(item.name)} <span class="metadata">${numbersText(item.content)}</span></td>
+    <td>${safe(item.available)}</td><td>${safe(item.odds)} / ${safe(item.rebate)}%</td>
+    <td><input type="text" inputmode="decimal" maxlength="37" name="line:${item.position}" aria-label="第 ${item.position} 项分配值"${Number(item.available) > 0 ? '' : ' disabled'}></td></tr>`);
+  const canAllocate = data.editable && data.items.some(item => Number(item.available) > 0);
+  const allocation = canAllocate ? `<form id="transfer-form" class="transfer-form">
+    <div class="transfer-fields">
+      <label>接手人<input name="recipient" maxlength="100" required></label>
+      <label>分配方式<select name="mode"><option value="amount">输入金额</option><option value="percent">按原明细金额百分比</option></select></label>
+      <label>覆盖赔率<input name="odds" placeholder="沿用原单" inputmode="decimal" maxlength="37"></label>
+      <label>覆盖返水 %<input name="rebate" placeholder="沿用原单" inputmode="decimal" maxlength="37"></label>
+    </div>
+    ${table(['原单明细', '可飞金额', '原赔率 / 返水', '分配值'], allocationRows)}
+    <button class="primary" type="submit">登记飞单</button>
+  </form>` : `<p class="muted">${data.editable ? '原单已无可分配金额。' : '原单已锁定，当前仅可查看记录。'}</p>`;
+  const records = data.transfers.map(record => {
+    const details = record.lines.map(line => `<li>第 ${line.position} 项 · ${numbersText(line.content)} · 金额 ${safe(line.amount)} · 赔率 ${safe(line.odds)} · 返水 ${safe(line.rebate)}%</li>`).join('');
+    const revoke = record.voided_at ? `<p class="muted">${safe(record.void_reason)} · ${stamp(record.voided_at)}</p>`
+      : data.editable ? `<form class="transfer-void-form" data-id="${record.id}">
+          <label>撤销原因<input name="reason" maxlength="240" required></label><button type="submit">撤销飞单</button></form>` : '';
+    return `<details><summary>飞单 #${record.id} · ${safe(record.recipient)} · ${record.voided_at ? '已撤销' : '已登记'}</summary>
+      <ul>${details}</ul>${revoke}</details>`;
+  }).join('');
+  $('transfer-title').textContent = `飞单登记 · 原单 #${data.message_id}`;
+  $('transfer-content').innerHTML = `<div class="transfer-content">
+    <p class="muted">${safe(data.region)} · 第 ${safe(data.issue)} 期 · 登记立即更新已飞金额与自留本金。</p>
+    <dl class="scenario-totals transfer-totals"><div><dt>已飞金额</dt><dd class="money">${safe(data.allocated)}</dd></div>
+      <div><dt>自留本金</dt><dd class="money">${safe(data.retained)}</dd></div></dl>
+    ${allocation}
+    <h3>飞单记录</h3>${records || '<p class="muted">暂无飞单。</p>'}</div>`;
+}
+
+async function loadTransfers(scope, message = '') {
+  const data = await api('/api/transfers?' + new URLSearchParams({entry_id:scope.entry}));
+  if (scope !== transferScope || !transferDialog.open) return;
+  scope.revision = data.revision;
+  renderTransfer(data);
+  transferStatus(message);
+}
+
+async function openTransfers(entry) {
+  const scope = {entry, request_id:crypto.randomUUID(), busy:false};
+  transferScope = scope;
+  $('transfer-title').textContent = '飞单登记';
+  $('transfer-content').replaceChildren();
+  transferStatus('正在读取原单…');
+  transferDialog.showModal();
+  try { await loadTransfers(scope); }
+  catch (error) { if (scope === transferScope && transferDialog.open) transferStatus(error.message, true); }
+}
+
+async function saveTransfer(event) {
+  const form = event.target;
+  const registration = form.id === 'transfer-form';
+  if (!registration && !form.matches('.transfer-void-form')) {
+    if (transferScope?.busy) event.preventDefault();
+    return;
+  }
+  event.preventDefault();
+  const scope = transferScope;
+  if (scope.busy) return;
+  const values = new FormData(form);
+  const lines = registration ? [...values].filter(([name, value]) => name.startsWith('line:') && value.trim())
+    .map(([name, value]) => ({position:Number(name.slice(5)), [values.get('mode')]:value.trim(),
+                             odds:values.get('odds').trim(), rebate:values.get('rebate').trim()})) : null;
+  if (registration && !lines.length) {
+    transferStatus('请至少填写一项分配值。', true);
+    return;
+  }
+  scope.busy = true;
+  event.submitter.disabled = true;
+  transferStatus('正在保存…');
+  try {
+    if (registration) {
+      await api('/api/transfers', {entry_id:scope.entry, revision:scope.revision, request_id:scope.request_id,
+                                  recipient:values.get('recipient'), lines});
+    } else {
+      await api('/api/transfers/void', {id:form.dataset.id, reason:values.get('reason')});
+    }
+    await loadTransfers(scope, registration ? '飞单已登记。' : '飞单已撤销，金额已回到可分配余额。');
+    if (registration) scope.request_id = crypto.randomUUID();
+  } catch (error) {
+    if (scope === transferScope && transferDialog.open) transferStatus(error.message, true);
+  } finally {
+    scope.busy = false;
+    event.submitter.disabled = false;
+  }
+}
+
+function recipientStatus(message, error = false) {
+  const status = $('recipient-status');
+  status.textContent = message;
+  status.dataset.error = String(error);
+  status.hidden = !message;
+}
+
+function recipientBalance(value) {
+  if (value == null) return '待开奖';
+  if (Number(value) === 0) return '0';
+  return `${Number(value) < 0 ? '待付' : '待收'} ${safe(value.replace(/^-/, ''))}`;
+}
+
+function renderRecipient(data) {
+  const caption = `${safe(data.period.region)} · 第 ${safe(data.period.issue)} 期 · 全部会话`;
+  const content = $('recipient-content');
+  if (!data.statement) {
+    content.innerHTML = `<div class="transfer-content"><p class="muted">${caption}</p><p>本期暂无飞单。</p></div>`;
+    return;
+  }
+  const statement = data.statement;
+  const figures = [['有效飞出本金', statement.principal], ['预计回收返水', statement.estimated_rebate],
+                   ['预计回收赔付', statement.payout], ['对账试算差额', recipientBalance(statement.due)],
+                   ['已实际收款', statement.received], ['已实际付款', statement.paid],
+                   ['收付净额', statement.cash_net], ['扣除实际往来后', recipientBalance(statement.outstanding)]];
+  const cards = figures.map(([label, value], index) =>
+    `<div><dt>${label}</dt><dd class="money">${index === 3 || index === 7 ? value : safe(value ?? '待开奖')}</dd></div>`).join('');
+  const records = statement.transfers.map(record => `<details>
+    <summary>飞单 #${record.id} · 原单 #${record.message_id} · ${safe(record.chat)}${record.voided_at ? ' · 已撤销' : ''}</summary>
+    ${record.voided_at ? `<p class="muted">${safe(record.void_reason)} · ${stamp(record.voided_at)}</p>` : ''}
+    ${table(['玩法 / 号码', '金额', '赔率', '返水 %', '预计回收赔付'], record.lines.map(line =>
+      `<tr><td>${safe(line.name)} · ${numbersText(line.content)}</td><td>${safe(line.amount)}</td><td>${safe(line.odds)}</td><td>${safe(line.rebate_rate)}</td><td>${safe(line.payout ?? '—')}</td></tr>`))}
+    </details>`).join('');
+  const cash = statement.payments.map(payment => {
+    const status = payment.voided_at ? `<p class="muted">已撤销 · ${safe(payment.void_reason)} · ${stamp(payment.voided_at)}</p>`
+      : `<form class="cash-void-form transfer-void-form" data-id="${payment.id}">
+           <label>撤销记账原因<input name="reason" maxlength="240" required></label><button type="submit">撤销记账</button></form>`;
+    return `<details><summary>${payment.direction === 'received' ? '收款' : '付款'} ${safe(payment.amount)} · ${stamp(payment.created_at)}${payment.voided_at ? ' · 已撤销' : ''}</summary>
+      <p>${safe(payment.note)}</p>${status}</details>`;
+  }).join('');
+  content.innerHTML = `<div class="transfer-content">
+    <p class="muted">${caption}</p>
+    <label class="recipient-select">接手人<select id="recipient-filter">${data.recipients.map(name => option(name, name, data.selected)).join('')}</select></label>
+    <dl class="scenario-totals">${cards}</dl>
+    <p class="muted">${data.numbers ? `按本期保存的开奖号 ${numbersText(data.numbers.slice(0, 6))} + ${two(data.numbers[6])} 试算。` : '本期尚未保存开奖，回收赔付和试算差额待开奖。'} 接手方的舍入和独立佣金待确认。</p>
+    <h3>飞单明细</h3>${records}
+    <h3>实际收付款记录</h3>${cash || '<p class="muted">暂无实际往来记录。</p>'}
+    <form id="recipient-cash-form" class="transfer-form">
+      <div class="transfer-fields">
+        <label>已发生的往来<select name="direction"><option value="received">收款</option><option value="paid">付款</option></select></label>
+        <label>往来金额<input name="amount" inputmode="decimal" maxlength="37" required></label>
+        <label>往来说明<input name="note" maxlength="240" required></label>
+      </div>
+      <button class="primary" type="submit">登记往来</button>
+    </form></div>`;
+}
+
+async function loadRecipient(scope, selected = scope.selected, message = '') {
+  const id = ++scope.load;
+  const query = new URLSearchParams({period:scope.period});
+  if (selected) query.set('recipient', selected);
+  const data = await api('/api/recipient-statement?' + query);
+  if (scope !== recipientScope || !recipientDialog.open || id !== scope.load) return;
+  scope.selected = data.selected;
+  renderRecipient(data);
+  recipientStatus(message);
+}
+
+async function openRecipient() {
+  const scope = {period:state.period.id, selected:null, request_id:crypto.randomUUID(), load:0, busy:false};
+  recipientScope = scope;
+  $('recipient-content').replaceChildren();
+  recipientStatus('正在读取本期对账…');
+  recipientDialog.showModal();
+  try { await loadRecipient(scope); }
+  catch (error) { if (scope === recipientScope && recipientDialog.open) recipientStatus(error.message, true); }
+}
+
+async function saveRecipientCash(event) {
+  const form = event.target;
+  const scope = recipientScope;
+  const registration = form.id === 'recipient-cash-form';
+  if (!registration && !form.matches('.cash-void-form')) {
+    if (scope?.busy) event.preventDefault();
+    return;
+  }
+  event.preventDefault();
+  if (!scope?.selected || scope.busy) return;
+  const fields = Object.fromEntries(new FormData(form));
+  scope.busy = true;
+  event.submitter.disabled = true;
+  const selector = $('recipient-filter');
+  selector.disabled = true;
+  recipientStatus('正在保存…');
+  try {
+    if (registration) {
+      await api('/api/recipient-cash', {...fields, period_id:scope.period, recipient:scope.selected, request_id:scope.request_id});
+    } else {
+      await api('/api/recipient-cash/void', {id:form.dataset.id, reason:fields.reason});
+    }
+    await loadRecipient(scope, scope.selected, registration ? '实际往来已登记。' : '往来记账已撤销。');
+    if (registration) scope.request_id = crypto.randomUUID();
+  } catch (error) {
+    if (scope === recipientScope && recipientDialog.open) recipientStatus(error.message, true);
+  } finally {
+    scope.busy = false;
+    selector.disabled = false;
+    event.submitter.disabled = false;
+  }
+}
+
+const portalRoleNames = {owner:'经营者', operator:'代理', customer:'客户', recipient:'接手人'};
+
+function portalStatus(message, error = false) {
+  const status = $('portal-account-status');
+  status.textContent = message;
+  status.dataset.error = String(error);
+  status.hidden = !message;
+}
+
+async function refreshPortalAccounts() {
+  const data = await api('/api/portal-accounts');
+  if (!portalAccountsDialog.open) return;
+  const rows = data.accounts.map(account => `<tr><td>${safe(account.name)}</td><td>${portalRoleNames[account.role]}</td>
+    <td>${safe([account.chat, account.subject].filter(Boolean).join(' · ') || '全账本')}</td>
+    <td>${account.revoked_at ? '已撤销' : `<button type="button" data-action="portal-revoke" data-id="${account.id}">撤销</button>`}</td></tr>`);
+  $('portal-account-list').innerHTML = rows.length ? table(['账号', '角色', '范围', '状态'], rows) : empty('暂无手机查账账号。');
+}
+
+async function loadPortalSubjects() {
+  const {role,chat,subject} = portalAccountForm.elements;
+  const scopedChat = ['operator','customer'].includes(role.value);
+  const scopedSubject = ['customer','recipient'].includes(role.value);
+  $('portal-chat-field').hidden = chat.disabled = !scopedChat;
+  $('portal-subject-field').hidden = !scopedSubject;
+  $('portal-subject-label').textContent = role.value === 'customer' ? '发送人' : '接手人';
+  subject.replaceChildren();
+  subject.disabled = true;
+  const submit = portalAccountForm.querySelector('button[type="submit"]');
+  const request = ++portalSubjectRequest;
+  submit.disabled = (scopedChat && !chat.value) || scopedSubject;
+  if (!scopedSubject || (scopedChat && !chat.value)) return;
+  const query = new URLSearchParams({role:role.value});
+  if (scopedChat) query.set('chat', chat.value);
+  try {
+    const data = await api('/api/portal-accounts?' + query);
+    if (!portalAccountsDialog.open || request !== portalSubjectRequest) return;
+    subject.innerHTML = data.subjects.map(item => option(item.id,
+      role.value === 'customer' && item.name !== item.id ? `${item.name} · ${item.id}` : item.name)).join('');
+    if (!data.subjects.length) subject.innerHTML = '<option value="">暂无授权对象</option>';
+    subject.disabled = submit.disabled = !data.subjects.length;
+  } catch (error) { if (request === portalSubjectRequest && portalAccountsDialog.open) portalStatus(error.message, true); }
+}
+
+function hidePortalCode() {
+  $('portal-code').value = '';
+  $('portal-code-field').hidden = $('portal-copy').hidden = true;
+}
+
+async function openPortalAccounts() {
+  portalAccountForm.reset();
+  portalAccountForm.elements.chat.innerHTML = state.chats.map(chat => option(chat.id, chat.name)).join('');
+  hidePortalCode();
+  $('portal-account-list').replaceChildren();
+  portalStatus('');
+  portalAccountsDialog.showModal();
+  loadPortalSubjects();
+  try { await refreshPortalAccounts(); }
+  catch (error) { if (portalAccountsDialog.open) portalStatus(error.message, true); }
+}
+
+async function savePortalAccount(event) {
+  event.preventDefault();
+  if (portalAccountBusy) return;
+  const values = Object.fromEntries(new FormData(portalAccountForm));
+  portalAccountBusy = event.submitter.disabled = true;
+  hidePortalCode();
+  portalStatus('正在创建账号…');
+  try {
+    const result = await api('/api/portal-accounts', values);
+    if (!portalAccountsDialog.open) return;
+    $('portal-code').value = result.code;
+    $('portal-code-field').hidden = $('portal-copy').hidden = false;
+    portalAccountForm.elements.name.value = '';
+    portalStatus('账号已创建。');
+    await refreshPortalAccounts();
+  } catch (error) { if (portalAccountsDialog.open) portalStatus(error.message, true); }
+  finally {
+    portalAccountBusy = false;
+    await loadPortalSubjects();
+  }
+}
+
+async function revokePortalAccount(id) {
+  if (portalAccountBusy || !window.confirm('撤销后，此账号已登录的设备也会退出。继续？')) return;
+  portalAccountBusy = true;
+  hidePortalCode();
+  try {
+    await api('/api/portal-accounts/revoke', {id});
+    await refreshPortalAccounts();
+    if (portalAccountsDialog.open) portalStatus('账号已撤销。');
+  } catch (error) { if (portalAccountsDialog.open) portalStatus(error.message, true); }
+  finally { portalAccountBusy = false; }
+}
+
 function statusLabel(label, level = 'normal') {
   return `<span class="status workspace-status" data-level="${level}">${safe(label)}</span>`;
 }
 
 function orderText(order) {
   const summary = (order.corrected || order.body).split('\n')[0].slice(0, 46);
+  const actions = (order.import_actions || []).map((row) => `<li>${stamp(row.changed_at)} ·
+    ${row.action === 'ignore' ? '标为非订单' : '重新核对'} · ${safe(row.reason)}</li>`).join('');
   return `<details><summary class="text-block">${safe(summary)}</summary><p class="text-block">${safe(order.body)}</p>
-    ${order.corrected ? `<p class="text-block metadata">修正后 ${safe(order.corrected)}</p>` : ''}</details>`;
+    ${importSource(order)}${order.corrected ? `<p class="text-block metadata">修正后 ${safe(order.corrected)}</p>` : ''}
+    ${actions ? `<ul class="metadata text-block">${actions}</ul>` : ''}</details>`;
 }
 
 function renderSearch(data) {
   $('order-search-results').innerHTML = data.orders.length ? table(['单号 / 会话', '地区与期号', '订单原文', '状态'],
     data.orders.map(order => {
       const scopes = order.scopes.map(scope => `<span class="metadata">${safe(scope.region)} ${safe(scope.issue)} · ${amount(scope.amount)}</span>`).join('');
+      const restore = order.status === 'ignored'
+        ? `<button type="button" class="quiet" data-action="restore-import" data-id="${order.id}">重新核对</button>` : '';
       return `<tr><td><strong>#${order.id} · ${safe(order.name)}</strong>
         <span class="metadata">${safe(order.sender)} · ${stamp(order.received_at)}</span></td>
         <td>${scopes || '—'}</td><td>${orderText(order)}</td><td>${statusLabel(orderLabels[order.status], order.status === 'review' ? 'warning' : 'normal')}
-        ${order.reason || order.receipt ? `<span class="metadata">${safe(order.reason || order.receipt)}</span>` : ''}</td></tr>`;
+        ${order.status !== 'ignored' && (order.reason || order.receipt) ? `<span class="metadata">${safe(order.reason || order.receipt)}</span>` : ''}
+        ${restore ? `<div class="actions">${restore}</div>` : ''}</td></tr>`;
     })) : empty('没有符合条件的订单。');
 }
 
@@ -397,6 +827,22 @@ function cutoffField(timestamp) {
   return `<label>截止时间（北京时间，可选）<input type="datetime-local" name="cutoff" value="${value}"></label>`;
 }
 
+function importFields(kind) {
+  if (kind === 'forward') return '<label>合并转发 XML<textarea name="content" maxlength="262144" required></textarea></label>';
+  return `<label>${importLabels[kind]}文件<input type="file" name="file" accept="${attachmentTypes[kind]}" required></label>
+    <p class="metadata">单个文件不超过 12 MB。${kind === 'voice' ? '音频最长 3 分钟。' : ''}请保留原附件以便核对。</p>`;
+}
+
+function readAttachment(file) {
+  if (!file?.size || file.size > attachmentLimit) throw new Error('附件为空或超过 12 MB。');
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error('无法读取此文件。'));
+    reader.onload = () => resolve(reader.result.split(',', 2)[1]);
+    reader.readAsDataURL(file);
+  });
+}
+
 function openEditor(mode, id) {
   if (!state) return;
   const current = state.period;
@@ -404,11 +850,19 @@ function openEditor(mode, id) {
   const c = state.chats.find((chat) => chat.id === id);
   const m = state.pending.find((message) => message.id === id);
   const order = state.orders.find((row) => row.message_id === id);
+  const archived = mode === 'restore-import' ? workspaceState['order-search'].data?.orders.find((row) => row.id === id) : null;
+  if (mode === 'ignore-import' && !m?.import_kind) return;
+  if (mode === 'restore-import' && archived?.status !== 'ignored') return;
   if ((mode === 'amend' || mode === 'void') && !order?.editable) return;
   if (mode === 'message' && (!enabled.length || !state.periods.some((p) => p.open))) {
     notify('请先新建期号，并在会话名单中添加及启用会话。', 'error');
     return;
   }
+  if (mode === 'import' && !enabled.length) {
+    notify('请先在会话名单中启用一个会话。', 'error');
+    return;
+  }
+  if (mode === 'import-attach' && (!attachmentTypes[m?.import_kind] || m.sha256)) return;
   const periodName = `${state.regions[current?.region] || ''} ${safe(current?.issue)}`;
   const orderReason = '<label>操作原因<input name="reason" maxlength="240" required></label>';
   const edits = {
@@ -416,7 +870,11 @@ function openEditor(mode, id) {
     'period-cutoff': ['设定截止时间', `<p>${periodName} · 到时停止收录，留空可取消定时截止。</p>${cutoffField(current?.cutoff_at)}`],
     chat: [c ? '编辑会话' : '添加会话', `<label>好友备注或群名<input name="name" maxlength="100" value="${safe(c?.name)}" required></label><label>会话类型<select name="kind">${option('group','群聊',c?.kind)}${option('friend','好友',c?.kind)}</select></label><label>默认地区<select name="region">${regions(c?.region)}</select></label><label>微信会话标识（连接器使用）<input name="wechat_id" maxlength="120" value="${safe(c?.wechat_id)}" placeholder="群聊以 @chatroom 结尾"></label><label>允许查报表的微信用户标识<input name="operator_id" maxlength="120" value="${safe(c?.operator_id)}"></label><label>费率代理微信标识（仅群聊）<input name="rate_editor_id" maxlength="120" value="${safe(c?.rate_editor_id)}" placeholder="留空则关闭群内改费率"></label><label class="check"><input name="enabled" type="checkbox" ${c?.enabled ? 'checked' : ''}>启用收录</label><label class="check"><input name="reply" type="checkbox" ${c?.reply ? 'checked' : ''}>允许自动回执和群指令</label>`],
     message: ['手动录入消息', `<label>会话<select name="chat_id">${enabled.map((v) => option(v.id, v.name, chatFilter.value)).join('')}</select></label><label>发送者<input name="sender" maxlength="120" autocomplete="off" required></label><label>消息原文<textarea name="body" maxlength="20000" required></textarea></label>`],
-    review: ['核对消息', `<p class="text-block">${safe(m?.reason)}</p><label>核对后的文本<textarea aria-label="核对后的文本" name="body" maxlength="20000" required>${safe(m?.corrected || m?.body)}</textarea></label>`],
+    import: ['导入聊天或附件', `<label>会话<select name="chat_id">${enabled.map((v) => option(v.id, v.name, chatFilter.value)).join('')}</select></label><label>发送者<input name="sender" maxlength="120" autocomplete="off" required></label><label>来源类型<select name="kind"><option value="forward">合并转发</option><option value="image">图片</option><option value="voice">语音</option></select></label><div id="import-fields">${importFields('forward')}</div>`],
+    'import-attach': ['补传附件', `<p>${safe(m?.name)} · 消息 #${m?.id}</p><input type="hidden" name="kind" value="${safe(m?.import_kind)}">${attachmentTypes[m?.import_kind] ? importFields(m.import_kind) : ''}`],
+    'ignore-import': ['标为非订单', `<p>${safe(m?.name)} · 消息 #${id} · 原文和附件记录可在查单中查看。</p>${orderReason}`],
+    'restore-import': ['重新核对', `<p>${safe(archived?.name)} · 消息 #${id} · 返回原会话的待核对列表。</p>${orderReason}`],
+    review: ['核对消息', `<p class="text-block">${safe(m?.reason)}</p>${m ? importSource(m) : ''}<label>核对后的文本<textarea aria-label="核对后的文本" name="body" maxlength="20000" required>${safe(m?.corrected || m?.transcript || (attachmentTypes[m?.import_kind] ? '' : m?.body))}</textarea></label>`],
     amend: ['改单', `<p>订单 #${order?.message_id} · 保留原账期和费率。如订单注明倍率，请保留对应备注。</p><label>修正后的整条订单<textarea aria-label="修正后的整条订单" name="body" maxlength="20000" required>${safe(order?.corrected || order?.body)}</textarea></label>${orderReason}`],
     void: ['撤单', `<p>订单 #${order?.message_id} · 撤销整条订单，统计、风险和结算将扣除本单。</p>${orderReason}`],
     'manual-draw': ['人工录入开奖', `<p>${periodName} · 保存后截止该期收录。</p><label>开奖日期<input name="date" type="date" value="${safe(current?.draw_date)}" required></label><label>七个号码（最后一位为特码）<input name="numbers" required placeholder="21 49 07 41 46 36 45"></label>`],
@@ -426,14 +884,14 @@ function openEditor(mode, id) {
   if (!edits[mode]) return;
   editorMode = mode;
   editingId = id;
-  editingRevision = order?.revision;
+  editingRevision = mode === 'ignore-import' ? m.import_revision : (archived?.import_revision ?? order?.revision);
   editorPeriod = current?.id;
-  submissionId = mode === 'message' ? crypto.randomUUID() : null;
+  submissionId = ['message', 'import'].includes(mode) ? crypto.randomUUID() : null;
   const [title, html] = edits[mode];
   $('editor-title').textContent = title;
   $('editor-fields').innerHTML = html;
   $('editor-error').hidden = true;
-  $('editor-submit').textContent = {'sync-draw':'同步并保存', 'close-period':'确认截止', amend:'保存改单', void:'确认撤单'}[mode] || '保存';
+  $('editor-submit').textContent = {'sync-draw':'同步并保存', 'close-period':'确认截止', amend:'保存改单', void:'确认撤单', import:'导入待核对', 'import-attach':'读取附件'}[mode] || '保存';
   dialog.showModal();
 }
 
@@ -456,13 +914,18 @@ async function saveEditor(event) {
   const values = Object.fromEntries(new FormData(event.currentTarget));
   const mode = editorMode;
   const routes = {period:'/api/periods', chat:'/api/chats', message:'/api/messages', review:'/api/review',
+    import:'/api/imports', 'import-attach':'/api/imports/attach',
+    'ignore-import':'/api/imports/review-action', 'restore-import':'/api/imports/review-action',
     'manual-draw':'/api/draws', 'sync-draw':'/api/draws/sync', 'close-period':'/api/periods/close',
     'period-cutoff':'/api/periods/cutoff', amend:'/api/orders/change', void:'/api/orders/change', 'reply-review':'/api/replies/review'};
   if (mode === 'chat') Object.assign(values, {id:editingId, enabled:values.enabled === 'on', reply:values.reply === 'on'});
-  if (mode === 'review') values.id = editingId;
+  if (mode === 'review' || mode === 'import-attach') values.id = editingId;
   if (mode === 'reply-review') Object.assign(values, editingReply, {checked:values.checked === 'on'});
   if (mode === 'amend' || mode === 'void') Object.assign(values, {id:editingId, revision:editingRevision, action:mode});
-  if (mode === 'message') values.submission_id = submissionId;
+  if (mode === 'ignore-import' || mode === 'restore-import') {
+    Object.assign(values, {id:editingId, revision:editingRevision, action:mode === 'ignore-import' ? 'ignore' : 'restore'});
+  }
+  if (mode === 'message' || mode === 'import') values.submission_id = submissionId;
   if (mode.endsWith('draw') || mode === 'close-period' || mode === 'period-cutoff') values.period_id = editorPeriod;
   if (mode === 'manual-draw') {
     const raw = values.numbers.trim();
@@ -473,6 +936,11 @@ async function saveEditor(event) {
   submit.disabled = true;
   submit.textContent = mode === 'sync-draw' ? '获取中…' : '保存中…';
   try {
+    if (values.file instanceof File) {
+      values.attachment = await readAttachment(values.file);
+      values.filename = values.file.name;
+      delete values.file;
+    }
     const result = await api(routes[mode], values);
     dialog.close();
     if (mode === 'reply-review') {
@@ -480,9 +948,12 @@ async function saveEditor(event) {
       await reloadWorkspace('connections');
       return;
     }
-    const saved = {amend:'改单已保存。', void:'订单已撤销。', 'period-cutoff':'截止时间已更新。'}[mode] || '已保存';
+    const saved = {amend:'改单已保存。', void:'订单已撤销。', 'period-cutoff':'截止时间已更新。',
+      import: result.pending ? `已导入 ${result.pending} 条待核对记录。` : '这批记录已导入。',
+      'import-attach':'附件已读取，等待核对。', 'ignore-import':'已标为非订单。', 'restore-import':'已返回待核对。'}[mode] || '已保存';
     notify(result.duplicate ? '该消息已处理。' : (result.status === 'review' ? `已保留待核对 · ${result.reason}` : (result.amount ? `已入账 · ${amount(result.amount)}` : saved)), result.status);
     await refresh({period:mode === 'period' ? result.id : periodFilter.value});
+    if (mode === 'restore-import') await reloadWorkspace('order-search');
   } catch (error) {
     if (dialog.open) {
       $('editor-error').textContent = error.message;
@@ -575,6 +1046,11 @@ document.addEventListener('click', (event) => {
   } else if (workspace) reloadWorkspace(workspace, page === 'older' ? workspaceState[workspace].data?.next_before : null);
   else if (action === 'review-reply') openReplyReview(Number(id), control.dataset.choice);
   else if (action === 'chat-rates') openChatRates(Number(id));
+  else if (action === 'scenario') openScenario();
+  else if (action === 'transfer') openTransfers(Number(id));
+  else if (action === 'recipient') openRecipient();
+  else if (action === 'portal-accounts') openPortalAccounts();
+  else if (action === 'portal-revoke') revokePortalAccount(Number(id));
   else if (action === 'dismiss') { if (!$('editor-submit').disabled) dialog.close(); }
   else if (action === 'expand-entries') {
     entriesExpanded = !entriesExpanded;
@@ -605,6 +1081,51 @@ $('risk').addEventListener('keydown', (event) => {
 periodFilter.addEventListener('change', () => { selectedRisk = undefined; entriesExpanded = false; refresh().catch((e) => notify(e.message, 'error')); });
 chatFilter.addEventListener('change', () => { selectedRisk = undefined; entriesExpanded = false; refresh().catch((e) => notify(e.message, 'error')); });
 $('editor-form').addEventListener('submit', saveEditor);
+$('editor-form').addEventListener('change', (event) => {
+  if (editorMode === 'import' && event.target.name === 'kind') {
+    $('import-fields').innerHTML = importFields(event.target.value);
+  }
+});
+scenarioForm.addEventListener('submit', runScenario);
+transferDialog.addEventListener('submit', saveTransfer);
+transferDialog.addEventListener('cancel', (event) => { if (transferScope?.busy) event.preventDefault(); });
+recipientDialog.addEventListener('submit', saveRecipientCash);
+recipientDialog.addEventListener('cancel', (event) => { if (recipientScope?.busy) event.preventDefault(); });
+recipientDialog.addEventListener('change', async (event) => {
+  const selector = event.target;
+  if (selector.id !== 'recipient-filter') return;
+  const scope = recipientScope;
+  scope.busy = selector.disabled = true;
+  try { await loadRecipient(scope, selector.value); }
+  catch (error) {
+    if (scope === recipientScope && recipientDialog.open) {
+      selector.value = scope.selected;
+      recipientStatus(error.message, true);
+    }
+  } finally { scope.busy = selector.disabled = false; }
+});
+portalAccountForm.addEventListener('submit', savePortalAccount);
+portalAccountForm.addEventListener('change', (event) => {
+  if (event.target.name === 'chat' || event.target.name === 'role') {
+    portalStatus('');
+    loadPortalSubjects();
+  }
+});
+portalAccountsDialog.addEventListener('close', hidePortalCode);
+portalAccountsDialog.addEventListener('cancel', (event) => { if (portalAccountBusy) event.preventDefault(); });
+portalAccountsDialog.addEventListener('submit', (event) => {
+  if (portalAccountBusy && event.target !== portalAccountForm) event.preventDefault();
+});
+$('portal-copy').addEventListener('click', async () => {
+  const input = $('portal-code');
+  try {
+    await navigator.clipboard.writeText(input.value);
+    portalStatus('访问码已复制。');
+  } catch (_error) {
+    input.focus();
+    input.select();
+  }
+});
 for (const name of Object.keys(workspaceState)) {
   $(name + '-filters').addEventListener('submit', event => {
     event.preventDefault();
@@ -629,7 +1150,7 @@ $('rates-form').addEventListener('submit', async (event) => {
 refresh({period:initialPeriod}).catch((error) => notify(error.message, 'error'));
 loadOverviewHealth();
 setInterval(() => {
-  if (document.hidden || dialog.open || chatRatesDialog.open) return;
+  if (document.hidden || dialog.open || chatRatesDialog.open || scenarioDialog.open || transferDialog.open || recipientDialog.open || portalAccountsDialog.open) return;
   if (activeTab === 'overview') loadOverviewHealth();
   if (activeTab === 'connections') reloadWorkspace('connections', workspaceState.connections.before);
   else if (!['rates','order-search'].includes(activeTab)) refresh({repaint:false}).catch((e) => notify(e.message, 'error'));

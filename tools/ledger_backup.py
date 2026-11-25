@@ -14,6 +14,7 @@ def copy_ledger(source, destination):
     source, destination = Path(source).resolve(strict=True), Path(destination).absolute()
     if destination.exists():
         raise FileExistsError("目标文件已存在，请指定一个新文件")
+    destination.parent.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(prefix="sixcount-backup-", dir=destination.parent) as directory:
         snapshot = Path(directory) / "snapshot.sqlite3"
         with closing(sqlite3.connect(source.as_uri() + "?mode=ro", uri=True)) as original, \

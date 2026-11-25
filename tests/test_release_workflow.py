@@ -197,7 +197,9 @@ class ReleaseWorkflowTests(unittest.TestCase):
         self.assertEqual(len(list(report_pages(board))), 1)
         self.assertEqual(report_detail(board)["totals"]["net"], "-831")
         backup = copy_ledger(self.ledger.path, self.home / "backup.sqlite3")
-        restored = copy_ledger(backup, self.home / "restore.sqlite3")
+        destination = self.home / "换机目录" / "local" / "restore.sqlite3"
+        self.assertFalse(destination.parent.exists())
+        restored = copy_ledger(backup, destination)
         restored_ledger = Ledger(restored)
         self.assertEqual(restored_ledger.overview(), board)
         self.assertEqual(restored_ledger.wechat_reply_counts("self"), (6, 0))
