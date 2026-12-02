@@ -17,7 +17,7 @@ from sixcount_draws import fetch_draw, matching_result, parse_macau_html
 from sixcount_ledger import Ledger
 from sixcount_policy import RATE_TABLE
 from sixcount_rates import read_rate_sheet, rate_sheet
-from sixcount_report import BALL_COLORS, PAGE_SIZE, bet_report_page, report_detail, report_pages, text_bet_report
+from sixcount_report import BALL_COLORS, bet_report_page, report_detail, report_font, report_pages, text_bet_report
 from tools.demo_data import DRAW_DATE, ISSUE, NUMBERS, seed
 from tools.ledger_backup import copy_ledger
 from tools.wechat_background import BackgroundChat, WECHAT_CORE_HASH
@@ -230,19 +230,35 @@ class LedgerTests(unittest.TestCase):
 
     def test_image_summary_paginates_without_resetting_order_numbers(self):
         room = self.ledger.save_chat("演示会话", "group", "Macau", enabled=True)
+        other = self.ledger.save_chat("分页演示会话", "group", "Macau", enabled=True)
         period = self.ledger.create_period("Macau", ISSUE, DRAW_DATE)
-        for i in range(PAGE_SIZE + 1):
+        for i in range(100):
             self.ledger.ingest(room, f"example:{i}", "演示成员", "17各12")
+        self.ledger.ingest(other, "overflow", "演示成员", "17各12")
         self.ledger.store_draw(period, NUMBERS, DRAW_DATE, "样例")
-        first, last = report_pages(self.ledger.overview(period, room))
-        first_labels = [op[3] for op in first["ops"] if op[0] == "text"]
-        last_labels = [op[3] for op in last["ops"] if op[0] == "text"]
-        self.assertIn("第 1 / 2 页", first_labels)
-        self.assertIn(str(PAGE_SIZE), first_labels)
-        self.assertIn("第 2 / 2 页", last_labels)
-        self.assertIn(str(PAGE_SIZE + 1), last_labels)
-        self.assertNotIn("中奖赔付", first_labels)
-        self.assertIn("中奖赔付", last_labels)
+
+        def check_page(page, start, stop, total, columns, last):
+            text_ops = [op for op in page["ops"] if op[0] == "text"]
+            labels = [op[3] for op in text_ops]
+            page_range = f"{start}–{stop}" if start != stop else str(start)
+            self.assertIn(f"第 {page_range} 笔 · 共 {total} 笔", labels)
+            sequence_x = {op[1] for op in text_ops if op[3] == "序号"}
+            self.assertEqual(len(sequence_x), columns)
+            header_y = next(op[2] for op in text_ops if op[3] == "序号")
+            self.assertEqual([int(op[3]) for op in text_ops if op[1] in sequence_x and op[2] > header_y
+                              and op[3].isdigit()], list(range(start, stop + 1)))
+            self.assertTrue({"本期统计", "返水", "赔付", "结算净额"} <= {op[3] for op in text_ops if op[2] < header_y})
+            self.assertEqual("中奖赔付" in labels, last)
+            return labels
+
+        pages = list(report_pages(self.ledger.overview(period, room)))
+        self.assertEqual(len(pages), 1, "100 笔须放在一张双列结算图")
+        check_page(pages[0], 1, 100, 100, columns=2, last=True)
+
+        pages = list(report_pages(self.ledger.overview(period)))
+        self.assertEqual(len(pages), 2)
+        self.assertIn("第 1 / 2 页", check_page(pages[0], 1, 100, 101, columns=2, last=False))
+        self.assertIn("第 2 / 2 页", check_page(pages[1], 101, 101, 101, columns=1, last=True))
 
     def test_allowlist_repeat_and_rate_snapshot(self):
         club = self.ledger.save_chat("群甲", "group", "Macau", enabled=True, wechat_id="1@chatroom")
@@ -323,7 +339,7 @@ class LedgerTests(unittest.TestCase):
         dispatch_one(self.ledger, "account", desktop)
         dispatch_one(self.ledger, "account", desktop)
         self.assertEqual(desktop.send.call_count, 1)
-        self.assertEqual(desktop.send.call_args.kwargs["text"], "收单 + 12")
+        self.assertEqual(desktop.send.call_args.kwargs["text"], "#1收单 + 12")
         self.assertEqual(self.ledger.overview()["orders"][0]["receipt"], "回执已确认")
         msg.content, msg.sort_seq, msg.sender_wxid = "other:\n报表", 71, "other"
         handler(msg, actual)
@@ -337,9 +353,8 @@ class LedgerTests(unittest.TestCase):
         dispatch_one(self.ledger, "account", desktop)
         self.assertEqual(desktop.send.call_count, 1 + len(report_calls))
         report_text = "\n".join(call.kwargs["text"] for call in report_calls)
-        self.assertIn("统计金额 12", report_text)
-        self.assertEqual(report_text.count("45各0"), 1)
-        self.assertEqual(report_text.count("49各0"), 1)
+        self.assertIn("=====总计：12=====", report_text)
+        self.assertEqual([line for line in report_text.splitlines() if line[:2].isdigit()], ["17各12   -540"])
         self.ledger.save_chat("群甲", "group", "Macau", wechat_id="1@chatroom", chat_id=room)
         msg.sort_seq = 72
         handler(msg, actual)
@@ -363,11 +378,11 @@ class LedgerTests(unittest.TestCase):
         self.assertEqual(desktop.send.call_count, 1)
         dispatch_one(self.ledger, "account", desktop)
         self.assertEqual(desktop.send.call_args_list[0].args[1]["id"], desktop.send.call_args_list[1].args[1]["id"])
-        self.assertEqual(desktop.send.call_args.kwargs["text"], "收单 + 12")
+        self.assertEqual(desktop.send.call_args.kwargs["text"], "#1收单 + 12")
         first = desktop.send.call_args.args[1]["id"]
         second = self.ledger.claim_wechat_reply("account", "群甲", "1@chatroom")
         self.assertNotEqual(first, second["id"])
-        self.assertEqual(second["content"], "收单 + 12")
+        self.assertEqual(second["content"], "#2收单 + 12")
         restarted = Ledger(self.ledger.path)
         restarted.recover_wechat_replies("account")
         dispatch_one(restarted, "account", desktop)
@@ -390,35 +405,35 @@ class LedgerTests(unittest.TestCase):
 
         sdk, db = Mock(), Mock()
         process = (100, 200)
-        sender = BackgroundChat(sdk, db, "account", process, self.ledger.path.parent)
+        sender = BackgroundChat(sdk, db, "account", process, self.ledger.path.parent,
+                                process_lookup=Mock(return_value=process))
         session = sender.client.session.return_value
         session.status.return_value = SimpleNamespace(state="connected")
         build = SimpleNamespace(recognized=True, version="4.2.0.53", sha256="unexpected")
         sender.client.discover.return_value = [SimpleNamespace(pid=200, account=SimpleNamespace(wxid="account"),
                                                                build=build, bridge_supported=True)]
-        with patch("tools.wechat_background.wechat_process", return_value=process):
-            dispatch_one(self.ledger, "account", sender, background=True)
-            sender.client.session.assert_not_called()
-            self.assertEqual(self.ledger.wechat_reply_counts("account"), (2, 0))
+        dispatch_one(self.ledger, "account", sender, background=True)
+        sender.client.session.assert_not_called()
+        self.assertEqual(self.ledger.wechat_reply_counts("account"), (2, 0))
 
-            build.sha256 = WECHAT_CORE_HASH
-            sender.retry_at = 0
-            db.get_messages.side_effect = OSError("synthetic client not ready")
+        build.sha256 = WECHAT_CORE_HASH
+        sender.retry_at = 0
+        db.get_messages.side_effect = OSError("synthetic client not ready")
+        dispatch_one(self.ledger, "account", sender, background=True)
+        session.send_text.assert_not_called()
+        self.assertEqual(self.ledger.wechat_reply_counts("account"), (2, 0))
+        saved = {"local_id": 1, "shard": "first", "sender_username": "account",
+                 "type": "文本", "content": "account:\r\n#3收单 + 12"}
+        db.get_messages.side_effect = [[], [saved], [saved]]
+        db.get_message_row.return_value = {"server_id": 10}
+        session.send_text.side_effect = [SimpleNamespace(state=sdk.SendState.COMPLETED, native_message_id="10"),
+                                         SimpleNamespace(state="unknown")]
+        for _ in range(3):
             dispatch_one(self.ledger, "account", sender, background=True)
-            session.send_text.assert_not_called()
-            self.assertEqual(self.ledger.wechat_reply_counts("account"), (2, 0))
-            saved = {"local_id": 1, "shard": "first", "sender_username": "account",
-                     "type": "文本", "content": "account:\r\n收单 + 12"}
-            db.get_messages.side_effect = [[], [saved], [saved]]
-            db.get_message_row.return_value = {"server_id": 10}
-            session.send_text.side_effect = [SimpleNamespace(state=sdk.SendState.COMPLETED, native_message_id="10"),
-                                             SimpleNamespace(state="unknown")]
-            for _ in range(3):
-                dispatch_one(self.ledger, "account", sender, background=True)
         session.connect.assert_called_once_with(timeout=15, allow_unverified=False, receive=False)
         db.get_message_row.assert_called_once_with("2@chatroom", 1, local_type=1, shard="first")
         self.assertEqual([call.args for call in session.send_text.call_args_list],
-                         [("2@chatroom", "收单 + 12"), ("2@chatroom", "收单 + 12")])
+                         [("2@chatroom", "#3收单 + 12"), ("2@chatroom", "#4收单 + 12")])
         self.assertEqual(self.ledger.wechat_reply_counts("account"), (0, 1))
         self.assertTrue(self.ledger.has_wechat_replies("other-account"))
         session.status.return_value = SimpleNamespace(state="failed")
@@ -523,7 +538,7 @@ class LedgerTests(unittest.TestCase):
         result = self.ledger.ingest(room, "wechat:1:1", "示例", "45各12", expected_wechat_id=address,
                                     reply_account="account")
         first = self.ledger.claim_wechat_reply("account")
-        self.assertEqual(first["content"], "收单 + 12")
+        self.assertEqual(first["content"], f"#{result['id']}收单 + 12")
         self.ledger.finish_wechat_reply(first, "unknown", problem="模拟不确定")
         pending = self.ledger.reply_workspace()
         self.assertEqual(pending["chats"][0]["counts"], {"unknown": 1})
@@ -534,7 +549,7 @@ class LedgerTests(unittest.TestCase):
         self.ledger.review_reply(first["id"], "unknown", first["attempt"], "retry", "原群确认未收到", True)
         second = self.ledger.claim_wechat_reply("account")
         self.assertEqual(second["attempt"], first["attempt"] + 1)
-        self.assertEqual(second["content"], "收单 + 15")
+        self.assertEqual(second["content"], f"#{result['id']}收单 + 15")
         self.ledger.finish_wechat_reply(second, "unknown")
         self.ledger.finish_wechat_reply(first, "sent", previous="unknown")
         self.assertEqual(self.ledger.reply_workspace()["replies"][0]["state"], "unknown")
@@ -615,6 +630,27 @@ class LedgerTests(unittest.TestCase):
         dispatch_one(self.ledger, "account", desktop)
         self.assertEqual(desktop.send.call_count, 2)
 
+    def test_report_font_uses_configured_server_files_and_falls_back_to_regular(self):
+        report_font.cache_clear()
+        self.addCleanup(report_font.cache_clear)
+        regular = self.ledger.path.parent / "报表 字体.ttf"
+        bold = self.ledger.path.parent / "粗体 字体.ttf"
+        regular.write_bytes(b"regular fixture")
+        bold.write_bytes(b"bold fixture")
+        with patch("sixcount_report.environ", {"SIXCOUNT_REPORT_FONT": str(regular),
+                                               "SIXCOUNT_REPORT_BOLD_FONT": str(bold)}), patch(
+            "PIL.ImageFont.truetype", side_effect=lambda font, size: (font.read(), size)
+        ):
+            self.assertEqual(report_font(25), (b"regular fixture", 25))
+            self.assertEqual(report_font(25, bold=True), (b"bold fixture", 25))
+        with patch("sixcount_report.environ", {"SIXCOUNT_REPORT_FONT": str(regular)}), patch(
+            "PIL.ImageFont.truetype", side_effect=lambda font, size: (font.read(), size)
+        ):
+            self.assertEqual(report_font(26, bold=True), (b"regular fixture", 26))
+        with patch("sixcount_report.environ", {"SIXCOUNT_REPORT_FONT": str(regular.with_name("missing.ttf"))}):
+            with self.assertRaisesRegex(OSError, "无法读取配置的中文报表字体"):
+                report_font(27)
+
     def test_bet_report_shows_all_numbers_and_totals_in_one_high_resolution_image(self):
         room = self.ledger.save_chat("演示群", "group", "Macau", enabled=True)
         period = self.ledger.create_period("Macau", ISSUE, DRAW_DATE)
@@ -631,31 +667,69 @@ class LedgerTests(unittest.TestCase):
         number_column = [op for op in provisional["ops"] if op[0] == "text" and op[1] == first_number[1]
                          and len(op[3]) == 2 and op[3].isascii() and op[3].isdecimal()]
         self.assertEqual([op[3] for op in number_column], [f"{n:02d}" for n in range(1, 50)])
-        balls = [op for op in provisional["ops"] if op[0] == "box" and op[5] in BALL_COLORS.values()]
+        balls = [op for op in provisional["ops"] if op[0] == "box" and op[7] in BALL_COLORS.values()]
         self.assertEqual(len(balls), 49)
         for number, (ball, text) in enumerate(zip(balls, number_column), 1):
-            _, left, top, width, height, color, radius, _ = ball
+            _, left, top, width, height, _, radius, color = ball
             expected = "红" if number in RED else "蓝" if number in BLUE else "绿"
             self.assertEqual(color, BALL_COLORS[expected])
+            self.assertEqual(text[5], color)
+            animal, = [op for op in provisional["ops"] if op[0] == "text" and op[2] == text[2]
+                       and op[3] == preview["zodiac_cycle"][(number - 1) % 12]]
+            self.assertEqual(animal[5], color)
             self.assertTrue(left < text[1] < left + width and top < text[2] < top + height)
             self.assertLessEqual(abs(width - 2 * radius), 1)
         self.assertIn("三连肖 · 牛、猪、鼠", labels)
-        self.assertIn("588,000,025.00", labels)
+        self.assertIn("588,000,025", labels)
+        self.assertIn("23,520,001", labels)
+        self.assertNotIn("588,000,025.00", labels)
         self.ledger.store_draw(period, NUMBERS, DRAW_DATE, "测试来源")
         data = self.ledger.overview(period, room)
         title, lines = text_bet_report(data)
-        self.assertIn("已录入新澳开奖：21.49.07.41.46.36.45", lines[0])
+        self.assertEqual(title, "【当前已录入新澳开奖：21.49.07.41.46.36.45（特45/狗）】")
         self.assertEqual(data["rebate_total"], data["settlement"]["total"]["rebate"])
-        self.assertIn("来源：测试来源", lines[1])
+        self.assertTrue(any("来源：测试来源" in line for line in lines))
         parts = _text_report_parts(title, lines)
         self.assertGreater(len(parts), 1)
         self.assertTrue(all(len(part.encode("utf-8")) <= 1023 for part in parts))
-        for number in range(1, 50):
-            self.assertEqual(sum(f"\n{number:02d}各12000000 " in part for part in parts), 1)
-        self.assertIn("返水 23,520,001.00", parts[-1])
+        self.assertEqual(lines[:4], ["来源：测试来源", "注意：总结将按以上号码结算", "", "当前统计："])
+        self.assertIn("【新澳特】小计：588000000", lines)
+        self.assertIn("牛猪鼠=25", lines)
+        self.assertIn("【新澳三连肖】小计：25", lines)
+        self.assertEqual(lines[-4:], ["【新澳】合计：588000025", "", "=====总计：588000025=====", "【回水：23520001】"])
+        risk_lines = [line for line in lines if line[:2].isdigit()]
+        self.assertEqual(risk_lines, [f"{number:02d}各12000000   +12480000" for number in range(1, 50)])
         drawn = bet_report_page(data)
         colors = {operation[5] for operation in drawn["ops"] if operation[0] == "box"}
         self.assertTrue({"#b4353b", "#2b65a5", "#24734f"} <= colors)
+
+    def test_picture_bet_report_ranks_by_net_and_rounds_only_displayed_amounts(self):
+        self.ledger.update_rates({}, cycle="鼠牛虎兔龙蛇马羊猴鸡狗猪")
+        room = self.ledger.save_chat("演示群", "group", "Macau", enabled=True)
+        period = self.ledger.create_period("Macau", ISSUE, DRAW_DATE)
+        for source, body in (("one", "47倍06各100"), ("two", "46倍07各101")):
+            self.assertEqual(self.ledger.ingest(room, source, "演示成员", body)["status"], "posted")
+        self.ledger.update_rates({}, cycle="猪狗鸡猴羊马蛇龙兔虎牛鼠")
+        board = self.ledger.overview(period, room)
+
+        def picture_rows():
+            ops = [op for op in bet_report_page(board)["ops"] if op[0] == "text"]
+            number_x = next(op[1] for op in ops if op[3] == "06" and op[3].isascii())
+            return [[(op[3], op[5]) for op in ops if op[2] == mark[2]]
+                    for mark in ops if mark[1] == number_x and len(mark[3]) == 2 and mark[3].isdigit()]
+
+        rows = picture_rows()
+        self.assertEqual(len(rows), 49)
+        self.assertEqual([row[0][0] for row in rows[:3]], ["06", "07", "01"])
+        self.assertEqual(rows[0][1][0], "蛇")
+        self.assertEqual(rows[1][1][0], "马")
+        self.assertEqual(rows[0][-1], ("亏  -4,507", "#a0272b"))
+        self.assertEqual(rows[-1][-1], ("盈  +193", "#22654a"))
+        board["risk"]["numbers"][5].update(amount="100.49", payout="4700.5", net="-4507.41")
+        board["risk"]["numbers"][6]["net"] = "-4507.49"
+        rows = picture_rows()
+        self.assertEqual([row[0][0] for row in rows[:2]], ["07", "06"])
+        self.assertEqual([label for label, _ in rows[1][2:]], ["100", "4,701", "亏  -4,507"])
 
     def test_picture_bet_report_command_sends_one_image_before_draw(self):
         room = self.ledger.save_chat("演示群", "group", "Macau", enabled=True, wechat_id="1@chatroom",
@@ -680,10 +754,10 @@ class LedgerTests(unittest.TestCase):
             self.assertEqual(board["period"]["id"], period)
             self.assertIsNone(board["draw"])
             self.assertEqual(board["total"], "12")
-            _, lines = text_bet_report(board)
-            self.assertIn("01各0   赔0.00   赚  +12.00", lines)
-            self.assertIn("45各12   赔552.00   亏  -540.00", lines)
-            self.assertIn("49各0   赔0.00   赚  +12.00", lines)
+            title, lines = text_bet_report(board)
+            self.assertEqual(title, "【新澳待开奖】")
+            risk_lines = [line for line in lines if line[:2].isdigit()]
+            self.assertEqual(risk_lines, ["45各12   -540"])
         desktop.send.assert_called_once()
         self.assertEqual(desktop.send.call_args.kwargs, {"image": Path("one.png")})
 
@@ -831,6 +905,71 @@ class LedgerTests(unittest.TestCase):
                     for region, play, content, amount, odds in case["items"]
                 )
                 self.assertEqual(actual, expected)
+
+    def test_shared_cases_match_workbench_policy_and_queue_only_posted_receipts(self):
+        path = ROOT / "knowledge" / "recognition" / "共享分类案例.json"
+        knowledge = json.loads(path.read_text(encoding="utf-8"))
+        cases = knowledge["cases"]
+        review = {
+            "C29": "当前赔率表外", "C31": "仅允许整数金额", "C40": "当前赔率表外",
+            "C41": "当前赔率表外", "C42": "当前赔率表外", "C50": "当前赔率表外",
+        }
+        self.assertEqual({case["id"] for case in cases}, {f"C{number:02d}" for number in range(1, 60)})
+        periods = {region: self.ledger.create_period(region, issue) for region, issue in
+                   (("Macau", ISSUE), ("OldMacau", ISSUE), ("HK", "26/109"))}
+        for case in cases:
+            expected = Counter((region or "Macau", play, tuple(content), amount, case.get("odds_override"))
+                               for region, play, content, amount in case["items"])
+            for form in ("original", "normalized"):
+                with self.subTest(case=case["id"], form=form):
+                    name = f"{case['id']}-{form}"
+                    address = f"{name}@chatroom"
+                    room = self.ledger.save_chat(name, "group", "Macau", enabled=True, wechat_id=address, reply=True)
+                    result = self.ledger.ingest(room, name, "合成发送者", case[form],
+                                               expected_wechat_id=address, reply_account="receiver")
+                    self.assertEqual(self.ledger.lookup_order(room, result["id"])["body"], case[form])
+                    if case["id"] in review:
+                        self.assertEqual(result["status"], "review", result)
+                        self.assertIn(review[case["id"]], result["reason"])
+                        self.assertFalse(any(self.ledger.overview(period, room)["orders"] for period in periods.values()))
+                        self.assertEqual(self.ledger.reply_workspace(chat_id=room)["replies"], [])
+                        continue
+                    self.assertEqual(result["status"], "posted", result)
+                    actual = Counter(
+                        (region, item["play"], tuple(item["content"]), item["amount"], item.get("odds_override"))
+                        for region, period in periods.items()
+                        for order in self.ledger.overview(period, room)["orders"] for item in order["items"]
+                    )
+                    self.assertEqual(actual, expected)
+                    self.assertEqual(Decimal(result["amount"]), sum(Decimal(item[3]) for item in case["items"]))
+                    reply, = self.ledger.reply_workspace(chat_id=room)["replies"]
+                    self.assertEqual(reply["content"], f"#{result['id']}收单 + {result['amount']}")
+
+        self.assertEqual(len(knowledge["review_cases"]), 7)
+        address = "review-only@chatroom"
+        room = self.ledger.save_chat("复核样例", "group", "Macau", enabled=True, wechat_id=address, reply=True)
+        for index, case in enumerate(knowledge["review_cases"], 1):
+            with self.subTest(review_case=index):
+                result = self.ledger.ingest(room, f"review-{index}", "合成发送者", case["original"],
+                                            expected_wechat_id=address, reply_account="receiver")
+                self.assertEqual(result["status"], "review", result)
+        self.assertFalse(any(self.ledger.overview(period, room)["orders"] for period in periods.values()))
+        self.assertEqual(self.ledger.reply_workspace(chat_id=room)["replies"], [])
+
+    def test_new_shared_formats_keep_plain_pack_totals_and_review_ambiguity(self):
+        room = self.ledger.save_chat("演示群", "group", "Macau", enabled=True)
+        self.ledger.create_period("Macau", ISSUE)
+        self.ledger.create_period("OldMacau", ISSUE)
+        self.ledger.create_period("HK", "26/109")
+        legacy = self.ledger.ingest(room, "plain", "合成发送者", "包猴40")
+        self.assertEqual(legacy["amount"], "40")
+        explicit = self.ledger.ingest(room, "per-number", "合成发送者", "香港：47倍 包猴各数37")
+        self.assertEqual(explicit["amount"], "148")
+        for index, message in enumerate(("噢", "07/17, 18/24/43各13, 口径待核实", "46倍\n老澳特03各5\n香港18各7")):
+            with self.subTest(message=message):
+                result = self.ledger.ingest(room, f"review-{index}", "合成发送者", message)
+                self.assertEqual(result["status"], "review")
+        self.assertEqual(self.ledger.lookup_order(room, legacy["id"])["body"], "包猴40")
 
 
 class DrawTests(unittest.TestCase):

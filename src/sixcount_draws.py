@@ -20,6 +20,7 @@ MACAU_SOURCES = (
     "https://www.taotielhc.cc/lottery/xam_lhc/history",
     "https://1386668.com/tools/trend/xinao/",
 )
+MACAU_SOURCE_LABEL = "第三方双源核对 · " + " / ".join(urlsplit(source).hostname for source in MACAU_SOURCES)
 HKJC_ORIGIN = "https://bet.hkjc.com"
 HKJC_ENDPOINT = "https://info.cld.hkjc.com/graphql/base/"
 # Public results operation used by the HKJC website. The server matches the
@@ -69,12 +70,20 @@ class NoRedirect(HTTPRedirectHandler):
 
 
 def source_status():
-    built_in = {"Macau": "第三方双源核对", "HK": "香港赛马会开奖"}
+    built_in = {"Macau": MACAU_SOURCE_LABEL, "HK": f"香港赛马会 · {urlsplit(HKJC_ENDPOINT).hostname}"}
     status = {}
     for region, variable in SOURCE_VARS.items():
-        custom = bool(os.environ.get(variable, "").strip())
+        address = os.environ.get(variable, "").strip()
+        custom = bool(address)
+        description = built_in.get(region, "")
+        if custom:
+            try:
+                host = urlsplit(address).hostname
+            except ValueError:
+                host = None
+            description = f"自定义 JSON 源 · {host}" if host else "自定义 JSON 源"
         status[region] = {"configured": custom or region in built_in, "reference": REFERENCE.get(region),
-                          "description": "自定义 JSON 源" if custom else built_in.get(region, "")}
+                          "description": description}
     return status
 
 
@@ -130,6 +139,7 @@ def parse_macau_html(html, issue):
 
 
 def read_source(url, content_type, *, payload=None, origin=None):
+    hostname = None
     try:
         parsed = urlsplit(url)
         hostname = parsed.hostname
@@ -154,7 +164,7 @@ def read_source(url, content_type, *, payload=None, origin=None):
     except RuleError:
         raise
     except (OSError, EOFError, URLError, HTTPException, ValueError, RecursionError) as exc:
-        raise RuleError(f"开奖源 {urlsplit(url).netloc} 请求失败或返回无效内容") from exc
+        raise RuleError(f"开奖源 {hostname or '地址'} 请求失败或返回无效内容") from exc
 
 
 def fetch_draw(region, issue):

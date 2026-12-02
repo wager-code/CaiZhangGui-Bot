@@ -11,13 +11,20 @@ const formatted = value => value == null ? '待开奖' : money.format(value);
 const numbers = values => values.map(value => typeof value === 'number' ? String(value).padStart(2,'0') : safe(value)).join(' · ');
 const stamp = value => date.format(new Date(value));
 const stateNames = {posted:'已入账', void:'已撤销'};
+const scenarioSubmit = $('scenario-form').querySelector('button[type="submit"]');
+const sessionChangeKey = 'sixcount.portal.session-change';
 let current;
+let accountId;
 let loadId = 0;
+let scenarioId = 0;
 let loadedQuery = '';
 
-async function request(path, body) {
-  const response = await fetch(path, body === undefined ? {} : {
-    method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body)
+async function request(path, body, expectedAccount) {
+  const headers = {};
+  if (expectedAccount != null) headers['X-SixCount-Account'] = expectedAccount;
+  if (body !== undefined) headers['Content-Type'] = 'application/json';
+  const response = await fetch(path, body === undefined ? {headers} : {
+    method:'POST', headers, body:JSON.stringify(body)
   });
   const data = await response.json();
   if (!response.ok) {
@@ -28,20 +35,35 @@ async function request(path, body) {
   return data;
 }
 
+function notifySessionChange() {
+  try { localStorage.setItem(sessionChangeKey, crypto.randomUUID()); }
+  catch { /* Requests still check the account when storage is unavailable. */ }
+}
+
 function notice(text, error = false) {
   $('notice').textContent = text;
   $('notice').dataset.error = String(error);
   $('notice').hidden = !text;
 }
 
+function resetScenario(disabled = false) {
+  scenarioId += 1;
+  $('scenario-output').replaceChildren();
+  scenarioSubmit.disabled = disabled;
+}
+
 function showLogin(message = '') {
   loadId += 1;
   current = null;
+  accountId = null;
   loadedQuery = '';
-  for (const id of ['records', 'number-risk-items', 'scenario-output', 'totals', 'period']) $(id).replaceChildren();
+  resetScenario();
+  for (const id of ['records', 'number-risk-items', 'totals', 'period', 'group']) $(id).replaceChildren();
+  for (const id of ['risk', 'period-field', 'group-field', 'search-form', 'more']) $(id).hidden = true;
   $('search-form').reset();
   $('scenario-form').reset();
   $('login-form').reset();
+  $('password-login-form').reset();
   $('identity').textContent = '';
   $('identity').hidden = true;
   $('board').hidden = true;
@@ -50,6 +72,7 @@ function showLogin(message = '') {
 }
 
 function showBoard(profile) {
+  accountId = profile.id;
   $('identity').textContent = `${profile.role_name} · ${profile.name}`;
   $('identity').hidden = false;
   $('login').hidden = true;
@@ -101,6 +124,11 @@ function recipientRows(workspace) {
 function render(data, append) {
   showBoard(data.profile);
   const {workspace, period} = data;
+  $('group-field').hidden = !data.groups;
+  if (data.groups) {
+    $('group').innerHTML = '<option value="">全部授权群</option>' + data.groups.map(item =>
+      `<option value="${item.id}"${item.id === data.group ? ' selected' : ''}>${safe(item.name)}</option>`).join('');
+  }
   $('period-field').hidden = !period;
   $('period').innerHTML = data.periods.map(item =>
     `<option value="${item.id}"${item.id === period?.id ? ' selected' : ''}>${safe(item.region)} · ${safe(item.issue)}</option>`).join('');
@@ -127,29 +155,32 @@ function render(data, append) {
       `<span class="${Number(row.net) < 0 ? 'negative' : ''}"><b>${numbers([row.number])}</b>${formatted(row.net)}</span>`).join('')}</div>`;
     if (!append) {
       $('scenario-form').elements.numbers.value = workspace.numbers?.join(' ') || '';
-      $('scenario-output').replaceChildren();
     }
   }
   if (append) $('records').insertAdjacentHTML('beforeend', orderRows(workspace.orders));
-  else $('records').innerHTML = workspace.orders.length ? orderRows(workspace.orders) : '<p class="muted">没有符合条件的订单。</p>';
+  else $('records').innerHTML = workspace.orders.length ? orderRows(workspace.orders)
+    : `<p class="muted">${loadedQuery ? '没有符合条件的订单。' : '此范围在当前账期暂无订单。'}</p>`;
 }
 
 function handleError(error) {
-  if (error.status === 401) showLogin('登录已失效，请重新输入访问码。');
+  if (error.status === 401) showLogin('登录已失效，请重新登录。');
+  else if (error.status === 409) bootstrap();
   else notice(error.message, true);
 }
 
-async function load(period, {append = false} = {}) {
+async function load(period, {append = false, group = current?.group} = {}) {
   const id = ++loadId;
+  if (!append) resetScenario(true);
   const query = new URLSearchParams();
   if (period) query.set('period', period);
+  if (group) query.set('group', group);
   const search = append ? loadedQuery : $('search-form').elements.q.value.trim();
   if (search) query.set('q', search);
   if (append && current?.workspace?.next_before) query.set('before', current.workspace.next_before);
-  $('refresh').disabled = $('more').disabled = true;
+  $('refresh').disabled = $('more').disabled = $('group').disabled = $('period').disabled = true;
   notice('正在读取账本…');
   try {
-    const data = await request('/api/workspace?' + query);
+    const data = await request('/api/workspace?' + query, undefined, accountId);
     if (id !== loadId) return;
     current = data;
     loadedQuery = search;
@@ -158,42 +189,73 @@ async function load(period, {append = false} = {}) {
   } catch (error) {
     if (id === loadId) handleError(error);
   } finally {
-    if (id === loadId) $('refresh').disabled = $('more').disabled = false;
+    if (id === loadId) {
+      $('refresh').disabled = $('more').disabled = $('group').disabled = $('period').disabled = false;
+      if (!append) scenarioSubmit.disabled = false;
+    }
   }
 }
 
 async function bootstrap() {
   showLogin();
+  const id = loadId;
   notice('正在连接账本…');
   try {
     const {profile} = await request('/api/profile');
+    if (id !== loadId) return;
     if (profile) {
       showBoard(profile);
       await load();
     } else notice('');
-  } catch (error) { notice(error.message, true); }
+  } catch (error) { if (id === loadId) notice(error.message, true); }
 }
 
-$('login-form').addEventListener('submit', async event => {
+$('login-mode').addEventListener('click', () => {
+  const codeMode = $('login-form').hidden;
+  const code = $('login-form');
+  const password = $('password-login-form');
+  code.hidden = !codeMode;
+  password.hidden = codeMode;
+  (codeMode ? password : code).reset();
+  $('login-help').textContent = codeMode ? '输入管理员发给你的访问码。' : '使用管理员开通的账号查看名下群账单。';
+  $('login-mode').textContent = codeMode ? '使用账号密码登录' : '使用访问码登录';
+  (codeMode ? code.elements.code : password.elements.username).focus();
+  notice('');
+});
+
+async function signIn(event) {
   event.preventDefault();
-  const input = event.currentTarget.elements.code;
+  const fields = event.currentTarget.elements;
+  const payload = fields.code ? {code:fields.code.value.trim()}
+    : {username:fields.username.value.trim(), password:fields.password.value};
   const button = event.submitter;
-  button.disabled = true;
+  const id = ++loadId;
+  button.disabled = $('login-mode').disabled = true;
   try {
-    const {profile} = await request('/api/login', {code:input.value.trim()});
-    input.value = '';
+    const {profile} = await request('/api/login', payload);
+    if (id !== loadId) return;
+    notifySessionChange();
+    showLogin();
     showBoard(profile);
     await load();
-  } catch (error) { notice(error.message, true); }
-  finally { button.disabled = false; }
-});
+  } catch (error) { if (id === loadId) notice(error.message, true); }
+  finally { button.disabled = $('login-mode').disabled = false; }
+}
+
+$('login-form').addEventListener('submit', signIn);
+$('password-login-form').addEventListener('submit', signIn);
 $('logout').addEventListener('click', async () => {
   $('logout').disabled = true;
-  try { await request('/api/logout', {}); showLogin(); }
+  try {
+    await request('/api/logout', {}, accountId);
+    notifySessionChange();
+    showLogin();
+  }
   catch (error) { handleError(error); }
   finally { $('logout').disabled = false; }
 });
 $('period').addEventListener('change', () => load($('period').value));
+$('group').addEventListener('change', () => load(current?.period?.id, {group:$('group').value}));
 $('refresh').addEventListener('click', () => load(current?.period?.id));
 $('more').addEventListener('click', () => load(current?.period?.id, {append:true}));
 $('search-form').addEventListener('submit', event => {
@@ -211,12 +273,12 @@ $('scenario-form').addEventListener('submit', async event => {
     output.textContent = '请输入 7 个互不相同的 01–49 号码。';
     return;
   }
-  const id = loadId;
-  event.submitter.disabled = true;
+  const id = ++scenarioId;
+  scenarioSubmit.disabled = true;
   output.textContent = '正在试算…';
   try {
-    const data = await request('/api/scenario', {period_id:period, numbers:balls});
-    if (id !== loadId) return;
+    const data = await request('/api/scenario', {period_id:period, numbers:balls}, accountId);
+    if (id !== scenarioId) return;
     const result = data.global;
     const interval = result.proven ? formatted(result.worst_found)
       : `${formatted(result.lower_bound)} 至 ${formatted(result.worst_found)}`;
@@ -224,8 +286,22 @@ $('scenario-form').addEventListener('submit', async event => {
       <p>固定平码最差为特码 ${numbers([data.fixed_regular.worst.special])} · ${formatted(data.fixed_regular.worst.net)}。</p>
       <p>全局最差 ${result.proven ? '已证实为' : '区间为'} ${interval}。</p>
       ${data.retained ? `<p>飞单后自留试算净额 ${formatted(data.retained.net)}。接手方的舍入和独立佣金待确认。</p>` : ''}`;
-  } catch (error) { if (id === loadId) handleError(error); }
-  finally { event.submitter.disabled = false; }
+  } catch (error) { if (id === scenarioId) handleError(error); }
+  finally { if (id === scenarioId) scenarioSubmit.disabled = false; }
 });
+window.addEventListener('storage', event => { if (event.key === sessionChangeKey) bootstrap(); });
 window.addEventListener('pageshow', event => { if (event.persisted) bootstrap(); });
+async function checkSession() {
+  if (!accountId || document.hidden) return;
+  const expected = accountId;
+  const id = loadId;
+  try {
+    const {profile} = await request('/api/profile');
+    if (expected !== accountId || id !== loadId) return;
+    if (!profile) showLogin('登录已失效，请重新登录。');
+    else if (profile.id !== expected) bootstrap();
+  } catch { /* Loading the ledger still reports network errors. */ }
+}
+document.addEventListener('visibilitychange', checkSession);
+setInterval(checkSession, 30_000);
 bootstrap();

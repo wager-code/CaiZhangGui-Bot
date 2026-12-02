@@ -1,0 +1,205 @@
+<ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <SolidColorBrush x:Key="White" Color="#FFFFFF"/>
+    <SolidColorBrush x:Key="Ink" Color="#14243A"/>
+    <SolidColorBrush x:Key="Muted" Color="#50627B"/>
+    <SolidColorBrush x:Key="Workspace" Color="#F3F6FB"/>
+    <SolidColorBrush x:Key="Line" Color="#DBE3EE"/>
+    <SolidColorBrush x:Key="InputLine" Color="#A1AFC2"/>
+    <SolidColorBrush x:Key="Navy" Color="#132844"/>
+    <SolidColorBrush x:Key="OnNavy" Color="#C7D8EF"/>
+    <SolidColorBrush x:Key="NavyHover" Color="#233E62"/>
+    <SolidColorBrush x:Key="Blue" Color="#1658D5"/>
+    <SolidColorBrush x:Key="BlueHover" Color="#1049B8"/>
+    <SolidColorBrush x:Key="BluePressed" Color="#0B3C9F"/>
+    <SolidColorBrush x:Key="BlueTint" Color="#EBF2FF"/>
+    <SolidColorBrush x:Key="Green" Color="#12644B"/>
+    <SolidColorBrush x:Key="GreenTint" Color="#E8F6EF"/>
+    <SolidColorBrush x:Key="Amber" Color="#89530B"/>
+    <SolidColorBrush x:Key="AmberTint" Color="#FFF3DE"/>
+    <SolidColorBrush x:Key="Error" Color="#AC2A39"/>
+
+    <Geometry x:Key="MonitorIcon">M 3,4 H 21 V 16 H 3 Z M 8,20 H 16 M 12,16 V 20 M 6,10 H 8 L 10,7 L 13,13 L 15,10 H 18</Geometry>
+    <Geometry x:Key="GroupIcon">M 4,5 H 20 V 15 H 10 L 5,19 V 15 H 4 Z M 8,9 H 16 M 8,12 H 13</Geometry>
+    <Geometry x:Key="ServerIcon">M 3,4 H 21 V 10 H 3 Z M 3,14 H 21 V 20 H 3 Z M 7,7 H 8 M 7,17 H 8 M 13,7 H 17 M 13,17 H 17</Geometry>
+    <Geometry x:Key="ListenIcon">M 2,12 H 5 L 8,5 L 12,19 L 16,8 L 18,12 H 22</Geometry>
+    <Geometry x:Key="QueueIcon">M 3,11 H 8 L 10,14 H 14 L 16,11 H 21 M 3,11 L 6,5 H 18 L 21,11 V 19 H 3 Z</Geometry>
+
+    <Style x:Key="Icon" TargetType="Path">
+        <Setter Property="Width" Value="19"/>
+        <Setter Property="Height" Value="19"/>
+        <Setter Property="Stretch" Value="Uniform"/>
+        <Setter Property="StrokeThickness" Value="1.65"/>
+        <Setter Property="StrokeLineJoin" Value="Round"/>
+        <Setter Property="StrokeStartLineCap" Value="Round"/>
+        <Setter Property="StrokeEndLineCap" Value="Round"/>
+        <Setter Property="VerticalAlignment" Value="Center"/>
+    </Style>
+
+    <ControlTemplate x:Key="BrandMark" TargetType="Control">
+        <Border CornerRadius="9" Background="{StaticResource Blue}">
+            <Viewbox Margin="8">
+                <Grid Width="24" Height="24">
+                    <Path Data="M 6,8 H 18 A 2,2 0 0 1 20,10 V 17 A 2,2 0 0 1 18,19 H 6 A 2,2 0 0 1 4,17 V 10 A 2,2 0 0 1 6,8 Z M 12,4 V 8 M 2,12 V 16 M 22,12 V 16"
+                          Stroke="White" StrokeThickness="1.55" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
+                    <Path Data="M 8,13 H 9 M 15,13 H 16 M 10,16 H 14" Stroke="White" StrokeThickness="1.55"
+                          StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
+                </Grid>
+            </Viewbox>
+        </Border>
+    </ControlTemplate>
+
+    <Style x:Key="FocusRing" TargetType="Control">
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate>
+                    <Border Margin="2" BorderThickness="1.5" CornerRadius="5"
+                            BorderBrush="{Binding Foreground, RelativeSource={RelativeSource TemplatedParent}}"/>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+
+    <Style x:Key="ButtonBase" TargetType="Button">
+        <Setter Property="MinHeight" Value="36"/>
+        <Setter Property="Padding" Value="14,5"/>
+        <Setter Property="BorderThickness" Value="1"/>
+        <Setter Property="FontWeight" Value="SemiBold"/>
+        <Setter Property="Foreground" Value="{StaticResource Ink}"/>
+        <Setter Property="Background" Value="{StaticResource White}"/>
+        <Setter Property="BorderBrush" Value="{StaticResource InputLine}"/>
+        <Setter Property="Cursor" Value="Hand"/>
+        <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRing}"/>
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="Button">
+                    <Border x:Name="Chrome" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}"
+                            BorderThickness="{TemplateBinding BorderThickness}" Padding="{TemplateBinding Padding}" CornerRadius="7">
+                        <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" RecognizesAccessKey="True"/>
+                    </Border>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property="IsEnabled" Value="False">
+                            <Setter TargetName="Chrome" Property="Opacity" Value="0.50"/>
+                        </Trigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+        <Style.Triggers>
+            <Trigger Property="IsMouseOver" Value="True">
+                <Setter Property="Background" Value="{StaticResource BlueTint}"/>
+                <Setter Property="BorderBrush" Value="{StaticResource Blue}"/>
+            </Trigger>
+            <Trigger Property="IsPressed" Value="True">
+                <Setter Property="Background" Value="{StaticResource Line}"/>
+            </Trigger>
+        </Style.Triggers>
+    </Style>
+
+    <Style x:Key="PrimaryButton" TargetType="Button" BasedOn="{StaticResource ButtonBase}">
+        <Setter Property="Foreground" Value="{StaticResource White}"/>
+        <Setter Property="Background" Value="{StaticResource Blue}"/>
+        <Setter Property="BorderThickness" Value="0"/>
+        <Style.Triggers>
+            <Trigger Property="IsMouseOver" Value="True">
+                <Setter Property="Background" Value="{StaticResource BlueHover}"/>
+            </Trigger>
+            <Trigger Property="IsPressed" Value="True">
+                <Setter Property="Background" Value="{StaticResource BluePressed}"/>
+            </Trigger>
+        </Style.Triggers>
+    </Style>
+
+    <Style x:Key="TextButton" TargetType="Button" BasedOn="{StaticResource ButtonBase}">
+        <Setter Property="Foreground" Value="{StaticResource Blue}"/>
+        <Setter Property="Background" Value="Transparent"/>
+        <Setter Property="BorderThickness" Value="0"/>
+        <Setter Property="Padding" Value="7,2"/>
+        <Setter Property="FontSize" Value="13"/>
+        <Setter Property="MinHeight" Value="30"/>
+    </Style>
+
+    <Style x:Key="SidebarButton" TargetType="Button" BasedOn="{StaticResource ButtonBase}">
+        <Setter Property="Background" Value="Transparent"/>
+        <Setter Property="BorderThickness" Value="0"/>
+        <Setter Property="Foreground" Value="{StaticResource OnNavy}"/>
+        <Setter Property="Padding" Value="12,6"/>
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="Button">
+                    <Border Background="{TemplateBinding Background}" Padding="{TemplateBinding Padding}" CornerRadius="7">
+                        <ContentPresenter HorizontalAlignment="Left" VerticalAlignment="Center"/>
+                    </Border>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+        <Style.Triggers>
+            <Trigger Property="IsMouseOver" Value="True"><Setter Property="Background" Value="{StaticResource NavyHover}"/></Trigger>
+            <Trigger Property="IsPressed" Value="True"><Setter Property="Background" Value="{StaticResource BlueHover}"/></Trigger>
+        </Style.Triggers>
+    </Style>
+
+    <Style x:Key="FieldChrome" TargetType="Border">
+        <Setter Property="Background" Value="{StaticResource White}"/>
+        <Setter Property="BorderBrush" Value="{StaticResource InputLine}"/>
+        <Setter Property="BorderThickness" Value="1"/>
+        <Setter Property="CornerRadius" Value="7"/>
+        <Style.Triggers>
+            <Trigger Property="IsKeyboardFocusWithin" Value="True">
+                <Setter Property="BorderBrush" Value="{StaticResource Blue}"/>
+                <Setter Property="BorderThickness" Value="2"/>
+            </Trigger>
+        </Style.Triggers>
+    </Style>
+
+    <Style x:Key="FormField" TargetType="Control">
+        <Setter Property="MinHeight" Value="41"/>
+        <Setter Property="Padding" Value="11,0"/>
+        <Setter Property="VerticalContentAlignment" Value="Center"/>
+        <Setter Property="Background" Value="Transparent"/>
+        <Setter Property="BorderThickness" Value="0"/>
+    </Style>
+
+    <Style x:Key="Card" TargetType="Border">
+        <Setter Property="CornerRadius" Value="11"/>
+        <Setter Property="BorderThickness" Value="1"/>
+        <Setter Property="BorderBrush" Value="{StaticResource Line}"/>
+        <Setter Property="Background" Value="{StaticResource White}"/>
+    </Style>
+
+    <Style x:Key="StatusCard" TargetType="Border" BasedOn="{StaticResource Card}">
+        <Setter Property="Padding" Value="14,13"/>
+    </Style>
+
+    <Style x:Key="CardIcon" TargetType="Border">
+        <Setter Property="Width" Value="35"/>
+        <Setter Property="Height" Value="35"/>
+        <Setter Property="CornerRadius" Value="8"/>
+        <Setter Property="Margin" Value="0,0,10,0"/>
+        <Setter Property="Background" Value="{StaticResource BlueTint}"/>
+    </Style>
+
+    <Style x:Key="GridHeader" TargetType="DataGridColumnHeader">
+        <Setter Property="Height" Value="37"/>
+        <Setter Property="Background" Value="{StaticResource Workspace}"/>
+        <Setter Property="Foreground" Value="{StaticResource Muted}"/>
+        <Setter Property="FontWeight" Value="SemiBold"/>
+        <Setter Property="FontSize" Value="13"/>
+        <Setter Property="Padding" Value="12,0"/>
+        <Setter Property="BorderThickness" Value="0,1,0,1"/>
+        <Setter Property="BorderBrush" Value="{StaticResource Line}"/>
+        <Setter Property="VerticalContentAlignment" Value="Center"/>
+    </Style>
+
+    <Style x:Key="GridCell" TargetType="DataGridCell">
+        <Setter Property="BorderThickness" Value="0"/>
+        <Setter Property="Foreground" Value="{StaticResource Ink}"/>
+        <Setter Property="Background" Value="Transparent"/>
+    </Style>
+
+    <Style x:Key="GridText" TargetType="TextBlock">
+        <Setter Property="Margin" Value="12,0,4,0"/>
+        <Setter Property="VerticalAlignment" Value="Center"/>
+        <Setter Property="TextTrimming" Value="CharacterEllipsis"/>
+    </Style>
+</ResourceDictionary>

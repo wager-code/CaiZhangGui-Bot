@@ -1,0 +1,41 @@
+<Window x:Class="SixCount.WpfPreview.LogDetailsWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="消息明细 · 财掌柜机器人" Width="576" Height="408" MinWidth="420" MinHeight="335"
+        WindowStartupLocation="CenterOwner" ShowInTaskbar="False" ResizeMode="CanResize"
+        FontFamily="Microsoft YaHei UI" FontSize="14" Foreground="{StaticResource Ink}"
+        Background="{StaticResource White}" UseLayoutRounding="True" TextOptions.TextFormattingMode="Display">
+    <Grid Margin="22,17,22,19">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="*"/>
+            <RowDefinition Height="Auto"/>
+        </Grid.RowDefinitions>
+        <TextBlock Text="消息明细" FontSize="22" FontWeight="Bold" AutomationProperties.HeadingLevel="Level1"/>
+        <Border Grid.Row="1" Background="{StaticResource Workspace}" CornerRadius="8" Margin="0,13,0,13" Padding="12,10">
+            <Grid>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="*"/>
+                </Grid.ColumnDefinitions>
+                <StackPanel>
+                    <TextBlock x:Name="TimeAndGroup" TextWrapping="Wrap"/>
+                    <TextBlock x:Name="Sender" Margin="0,4,0,0" TextWrapping="Wrap"/>
+                </StackPanel>
+                <StackPanel Grid.Column="1" Margin="10,0,0,0">
+                    <TextBlock x:Name="Direction"/>
+                    <TextBlock x:Name="Delivery" Margin="0,4,0,0"/>
+                </StackPanel>
+            </Grid>
+        </Border>
+        <Label x:Name="BodyLabel" Grid.Row="2" Content="消息原文" Target="{Binding ElementName=Body}"
+               FontWeight="SemiBold" Padding="0,0,0,6"/>
+        <TextBox x:Name="Body" Grid.Row="3" IsReadOnly="True" TextWrapping="Wrap"
+                 VerticalScrollBarVisibility="Auto" Padding="11,9" BorderBrush="{StaticResource InputLine}"
+                 AutomationProperties.LabeledBy="{Binding ElementName=BodyLabel}"/>
+        <Button Grid.Row="4" Content="关闭" IsCancel="True" IsDefault="True" Style="{StaticResource ButtonBase}"
+                HorizontalAlignment="Right" MinWidth="82" Margin="0,13,0,0"/>
+    </Grid>
+</Window>

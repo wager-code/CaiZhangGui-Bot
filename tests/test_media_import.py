@@ -2,6 +2,8 @@ import base64
 import sys
 import time
 import unittest
+import wave
+from io import BytesIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
@@ -11,7 +13,7 @@ from uuid import uuid4
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "src"), str(ROOT)]
 
-from tools.media_import import MAX_AUDIO_SECONDS, SILK_HEADER, decode_attachment
+from tools.media_import import MAX_AUDIO_SECONDS, SILK_HEADER, _decode_silk, decode_attachment, recognize_attachment
 from tools.serve import DashboardHandler
 from tools.wechat_connector import callback, dispatch_one, order_reply
 
@@ -28,6 +30,13 @@ FORWARD = """<msg><appmsg><type>19</type><title>演示合并转发</title><recor
   <dataitem datatype="17"><recordinfo><datalist count="1">
   <dataitem datatype="2"><sourcename>图片发送者</sourcename></dataitem>
   </datalist></recordinfo></dataitem>
+</datalist></recordinfo>]]></recorditem></appmsg></msg>"""
+
+PARTIAL_FORWARD = """<msg><appmsg><type>19</type><title>演示合并转发</title><recorditem><![CDATA[
+<recordinfo><datalist count="3">
+  <dataitem datatype="1"><sourcename>前一位</sourcename><datadesc>45各30</datadesc></dataitem>
+  <dataitem datatype="17"><sourcename>转发者</sourcename><sourcetime>14:21</sourcetime>{nested}</dataitem>
+  <dataitem datatype="1"><sourcename>后一位</sourcename><datadesc>07各20</datadesc></dataitem>
 </datalist></recordinfo>]]></recorditem></appmsg></msg>"""
 
 
@@ -69,7 +78,8 @@ class MediaImportTests(unittest.TestCase):
 
     def test_invalid_or_changed_forward_cannot_partially_replace_a_batch(self):
         self.assertIsNone(forward_items('<msg><appmsg><type>5</type></appmsg></msg>'))
-        for value in (FORWARD.replace('count="2"', 'count="3"'), "<!DOCTYPE recordinfo><recordinfo/>"):
+        for value in (FORWARD.replace('count="2"', 'count="3"'), "<!DOCTYPE recordinfo><recordinfo/>",
+                      PARTIAL_FORWARD.format(nested='<recordinfo><datalist count="1"/></recordinfo>')):
             with self.assertRaises(RuleError):
                 forward_items(value)
         items = forward_items(FORWARD)
@@ -77,6 +87,37 @@ class MediaImportTests(unittest.TestCase):
         with self.assertRaises(RuleError):
             self.ledger.stage_imports(self.room, "test-batch", "转发人", items[:1])
         self.assertEqual(len(self.ledger.overview()["pending"]), 2)
+
+    def test_incomplete_nested_forward_preserves_siblings_and_replays_once(self):
+        content = PARTIAL_FORWARD.format(nested="<datadesc>仅提供了摘要</datadesc>")
+        receive = callback(self.ledger, self.binding, 0, reply_account="owner", raise_errors=True)
+        message = self.message(1, "app", "member:\n" + content)
+        receive(message, self.wechat)
+        receive(message, self.wechat)
+        overview = self.ledger.overview(chat_id=self.room)
+        self.assertEqual(overview["total"], "0")
+        first, missing, last = sorted(overview["pending"], key=lambda row: row["item_path"])
+        self.assertEqual([(row["item_path"], row["body"]) for row in (first, last)], [("1", "45各30"), ("3", "07各20")])
+        self.assertEqual((missing["item_path"], missing["source_label"], missing["source_stamp"]), ("2", "转发者", "14:21"))
+        self.assertIn("未携带原文", missing["reason"])
+        with self.assertRaises(RuleError):
+            receive(self.message(1, "app", "member:\n" + content.replace("07各20", "07各21")), self.wechat)
+        self.assertEqual(self.ledger.wechat_reply_counts("owner"), (0, 0))
+        handler = SimpleNamespace(server=SimpleNamespace(ledger=self.ledger))
+        manual = DashboardHandler.mutate(handler, "/api/imports", {"chat_id": self.other, "kind": "forward",
+            "sender": "手工录入人", "submission_id": str(uuid4()), "content": PARTIAL_FORWARD.format(nested="")})
+        self.assertEqual(manual["pending"], 3)
+
+    def test_legacy_incomplete_forward_placeholder_is_preserved_on_replay(self):
+        content = PARTIAL_FORWARD.format(nested="")
+        history = self.ledger.stage_imports(self.room, "wechat:1:1", "转发人", [{"kind": "forward",
+            "body": "【微信合并转发待核对】", "reason": "嵌套转发未携带可展开内容"}],
+            sender_key="member", expected_wechat_id="first@chatroom")
+        receive = callback(self.ledger, self.binding, 0, reply_account="owner", raise_errors=True)
+        receive(self.message(1, "app", "member:\n" + content), self.wechat)
+        pending, = self.ledger.overview(chat_id=self.room)["pending"]
+        self.assertEqual((pending["id"], pending["item_path"], pending["body"]),
+                         (history["ids"][0], "", "【微信合并转发待核对】"))
 
     def test_media_metadata_and_transcript_are_separate_until_review(self):
         self.receive(self.message(2, "image", ""), self.wechat)
@@ -99,6 +140,23 @@ class MediaImportTests(unittest.TestCase):
         confirmed = self.ledger.lookup_order(self.room, image["id"])
         self.assertEqual([confirmed["corrected"], confirmed["transcript"]], ["45各24", "45各25"])
 
+    def test_failed_attachment_reader_can_retry_same_file_without_losing_origin(self):
+        self.receive(self.message(2, "image", ""), self.wechat)
+        image, = self.ledger.overview()["pending"]
+        missing = {"filename": "原附件.png", "sha256": "a" * 64, "reader": None,
+                   "transcript": "", "reason": "识别组件尚未安装"}
+        self.assertFalse(self.ledger.attach_import(image["id"], "image", missing)["duplicate"])
+        self.assertTrue(self.ledger.attach_import(image["id"], "image", missing)["duplicate"])
+        recovered = missing | {"filename": "下载后重命名.png", "reader": "Tesseract 中文 OCR",
+                               "transcript": "45各21", "reason": "识别文本待人工核对"}
+        with self.assertRaises(RuleError):
+            self.ledger.attach_import(image["id"], "image", recovered | {"sha256": "b" * 64})
+        self.assertFalse(self.ledger.attach_import(image["id"], "image", recovered)["duplicate"])
+        self.assertTrue(self.ledger.attach_import(image["id"], "image", recovered | {"transcript": "45各99"})["duplicate"])
+        row = self.ledger.lookup_order(self.room, image["id"])
+        self.assertEqual((row["filename"], row["status"], row["transcript"]), ("原附件.png", "review", "45各21"))
+        self.assertEqual(self.ledger.overview()["total"], "0")
+
     def test_manual_attachment_is_bounded_and_retriable(self):
         encoded = base64.b64encode(b"sample").decode()
         self.assertEqual(decode_attachment("image", "demo.png", encoded), (".png", "PNG", b"sample"))
@@ -114,6 +172,26 @@ class MediaImportTests(unittest.TestCase):
             first = DashboardHandler.mutate(handler, "/api/imports", payload)
             repeat = DashboardHandler.mutate(handler, "/api/imports", payload)
         self.assertEqual((first["pending"], repeat["duplicates"], first["ids"]), (1, 1, repeat["ids"]))
+
+    def test_linux_image_import_sends_normalized_png_to_local_ocr(self):
+        from PIL import Image
+
+        image = BytesIO()
+        with Image.new("RGB", (12, 6), "white") as fixture:
+            fixture.save(image, "BMP")
+        encoded = base64.b64encode(image.getvalue()).decode("ascii")
+        with (patch("tools.media_import.sys.platform", "linux"),
+              patch.dict("os.environ", {"SIXCOUNT_TESSERACT": "fixture-tesseract"}),
+              patch("tools.media_import.subprocess.run", return_value=SimpleNamespace(stdout="45各21\n".encode())) as run):
+            result = recognize_attachment("image", "演示.bmp", encoded)
+            self.assertEqual((result["reader"], result["transcript"]), ("Tesseract 中文 OCR", "45各21"))
+            self.assertEqual(run.call_args.args[0], ["fixture-tesseract", "stdin", "stdout", "-l", "chi_sim"])
+            with Image.open(BytesIO(run.call_args.kwargs["input"])) as prepared:
+                self.assertEqual((prepared.format, prepared.mode, prepared.size), ("PNG", "L", (12, 6)))
+            run.side_effect = FileNotFoundError
+            missing = recognize_attachment("image", "演示.bmp", encoded)
+            self.assertEqual((missing["reader"], missing["transcript"]), (None, ""))
+            self.assertIn("请对照原附件录入", missing["reason"])
 
     def test_non_order_import_retains_original_and_can_return_to_review(self):
         msg = self.message(3, "app", FORWARD)
@@ -140,6 +218,31 @@ class MediaImportTests(unittest.TestCase):
         with self.assertRaises(RuleError):
             self.ledger.change_import_review(text["id"], restored["revision"], "ignore", "已入账不得归档")
 
+    def test_silk_uses_installed_native_decoder_and_reports_launch_failure(self):
+        root = self.ledger.path.parent
+        codec = root / "local" / "silk-codec" / "silk"
+        codec.parent.mkdir(parents=True)
+        codec.touch()
+        source = root / "测试语音.silk"
+
+        def decode(command, **_options):
+            self.assertEqual(command[:4], [str(codec), "decode", str(source), "-o"])
+            with wave.open(command[4], "wb") as output:
+                output.setparams((1, 2, 16000, 0, "NONE", "not compressed"))
+                output.writeframes(b"\x00\x01" * 320)
+
+        with (patch("tools.media_import.sys.platform", "linux"),
+              patch("tools.media_import.__file__", str(root / "tools" / "media_import.py")),
+              patch.dict("os.environ", {"SIXCOUNT_SILK_CODEC": ""}),
+              patch("tools.media_import.subprocess.run", side_effect=decode) as run):
+            self.assertEqual(_decode_silk(source), root / "silk-decoded.wav")
+            run.side_effect = PermissionError
+            with self.assertRaisesRegex(RuntimeError, "解码组件无法启动"):
+                _decode_silk(source)
+            with patch.dict("os.environ", {"SIXCOUNT_SILK_CODEC": str(root / 'missing')}):
+                with self.assertRaisesRegex(RuntimeError, "未安装 SILK"):
+                    _decode_silk(source)
+
     def test_silk_and_amr_are_identified_by_content_with_bounded_frames(self):
         packets = b"\x01\x00a"
         wechat = b"\x02" + SILK_HEADER + packets
@@ -157,11 +260,11 @@ class MediaImportTests(unittest.TestCase):
                 decode_attachment("voice", "example.silk", base64.b64encode(invalid).decode())
 
     def test_new_wechat_commands_are_deduplicated_and_conversation_scoped(self):
-        self.receive(self.message(1, "text", "汇总"), self.wechat)
+        self.receive(self.message(1, "text", "总数"), self.wechat)
         self.assertEqual(self.ledger.wechat_reply_counts("owner"), (0, 0))
         self.ledger.ingest(self.room, "manual-test", "测试者", "45各12")
         self.ledger.ingest(self.other, "manual-test", "测试者", "45各33")
-        for seq, command in enumerate(("汇总", "帮助", "状态", "查开奖"), 2):
+        for seq, command in enumerate(("总数", "帮助", "状态", "查开奖"), 2):
             msg = self.message(seq, "text", command, who="operator")
             self.receive(msg, self.wechat)
             self.receive(msg, self.wechat)

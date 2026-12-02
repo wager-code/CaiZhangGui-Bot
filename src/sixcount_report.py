@@ -7,26 +7,31 @@ from os import environ
 from pathlib import Path
 
 from engine import RuleError, dec, fmt
+from sixcount_policy import RATE_TABLE
 
 INK = "#202b3a"
 NAVY = "#183858"
 RED = "#a0272b"
+PROFIT = "#22654a"
 BALL_COLORS = {"红": "#b4353b", "蓝": "#2b65a5", "绿": "#24734f"}
+BALL_TINTS = {"红": "#fae7e8", "蓝": "#e8f0fb", "绿": "#e7f4ec"}
 MUTED = "#5b6778"
 RULE = "#d7e0ec"
 WHITE = "#ffffff"
 WIDTH = 1080
 TABLE_X = 52
 CONTENT_WIDTH = WIDTH - TABLE_X * 2
-TABLE_Y = 276
+TABLE_Y = 312
 HEADER_HEIGHT = 48
 ROW_HEIGHT = 44
-ROWS_PER_COLUMN = 25
-PAGE_SIZE = ROWS_PER_COLUMN * 4
+SINGLE_COLUMN_LIMIT = 25
+PAGE_SIZE = 100
 
 HIT_NAMES = {"std": "中特", "tx_std": "特肖", "pt_std": "平特", "pnum": "平码"}
 REBATE_NAMES = {"std": "特码返水", "tx_std": "特肖返水", "pt_std": "平特返水", "pnum": "平码返水"}
 SUMMARY_ORDER = {name: i for i, name in enumerate([*HIT_NAMES.values(), *REBATE_NAMES.values()])}
+ORDER_STATES = {"posted": "已入账", "review": "待核对", "void": "已撤单"}
+ORDER_DETAIL_HEADER = ("section", "识别明细", "金额")
 
 
 def _group_totals():
@@ -128,14 +133,15 @@ def _paper(page):
     page.box(24, 24, 1032, page.height - 48, WHITE, radius=16, border="#dce4ef")
 
 
-def _number_ball(page, number, wave, center, y, *, diameter=38, extra=False):
+def _number_ball(page, number, wave, center, y, *, diameter=38, extra=False, outlined=False):
     color = BALL_COLORS.get(wave, NAVY)
     radius = diameter // 2
     if extra:
         page.box(center - radius - 4, y - radius - 4, diameter + 8, diameter + 8,
                  None, radius=radius + 4, border=color)
-    page.box(center - radius, y - radius, diameter, diameter, color, radius=radius)
-    page.text(center, y, f"{number:02d}", 22, WHITE, bold=True, align="center", limit=diameter - 4)
+    fill = BALL_TINTS.get(wave, "#eaf0f8") if outlined else color
+    page.box(center - radius, y - radius, diameter, diameter, fill, radius=radius, border=color if outlined else None)
+    page.text(center, y, f"{number:02d}", 22, color if outlined else WHITE, bold=True, align="center", limit=diameter - 4)
 
 
 def _draw_balls(page, draw, y):
@@ -156,12 +162,17 @@ def _heading(page, data, index, total):
     page.text(WIDTH // 2, 123, f"{draw['draw_date']}   ·   {data['regions'][period['region']]} {period['issue']} 期", 22, MUTED, align="center")
     _draw_balls(page, draw, 164)
     totals = data["settlement"]["total"]
-    page.box(TABLE_X, 192, CONTENT_WIDTH, 64, "#eaf0f8", radius=9)
-    page.text(TABLE_X + 24, 224, "本期统计", 24, MUTED)
-    page.text(TABLE_X + 144, 223, report_money(totals["bet"]), 42, NAVY, bold=True, limit=306)
-    page.text(WIDTH // 2 + 28, 224, "结算净额", 24, MUTED)
-    page.text(WIDTH - TABLE_X - 24, 223, report_money(totals["net"]), 42,
-              RED if dec(totals["net"]) < 0 else NAVY, bold=True, align="right", limit=328)
+    page.box(TABLE_X, 192, CONTENT_WIDTH, 80, "#eaf0f8", radius=9)
+    metrics = (("本期统计", "bet"), ("返水", "rebate"), ("赔付", "payout"), ("结算净额", "net"))
+    cell = CONTENT_WIDTH // len(metrics)
+    for i, (label, key) in enumerate(metrics):
+        left = TABLE_X + i * cell
+        value = totals[key]
+        if i:
+            page.line(left, 204, left, 260, "#ccd9e9")
+        page.text(left + cell // 2, 214, label, 22, MUTED, align="center")
+        page.text(left + cell // 2, 245, report_money(value), 34, RED if dec(value) < 0 else NAVY,
+                  bold=True, align="center", limit=cell - 20)
 
 
 def _entries(page, rows, columns, row_count):
@@ -226,17 +237,9 @@ def _summary(page, table_end, detail):
     start = table_end + 28
     left = _section(page, TABLE_X, start, "中奖赔付", detail["payouts"], totals["payout"])
     right = _section(page, WIDTH - TABLE_X - 474, start, "返水明细", detail["rebates"], totals["rebate"], rebate=True)
-    y = max(left, right) + 22
-    page.box(TABLE_X, y, WIDTH - TABLE_X * 2, 87, "#eaf0f8", radius=9, border="#d3deeb")
-    stats = [("统计金额", totals["bet"]), ("返水", totals["rebate"]), ("中奖赔付", totals["payout"]), ("净额", totals["net"])]
-    for i, (label, value) in enumerate(stats):
-        x = TABLE_X + 122 + i * 244
-        if i:
-            page.line(x - 122, y + 14, x - 122, y + 74, "#ccd9e9")
-        page.text(x, y + 23, label, 19, MUTED, align="center")
-        page.text(x, y + 57, report_money(value), 31, RED if dec(value) < 0 else NAVY, bold=True, align="center", limit=224)
     equation = f"{report_money(totals['bet'])} − {report_money(totals['rebate'])} − {report_money(totals['payout'])} = {report_money(totals['net'])}"
-    page.text(WIDTH // 2, y + 115, equation, 28, RED if dec(totals["net"]) < 0 else NAVY, bold=True, align="center")
+    page.text(WIDTH // 2, max(left, right) + 28, equation, 28, RED if dec(totals["net"]) < 0 else NAVY,
+              bold=True, align="center")
 
 
 def report_pages(data):
@@ -247,12 +250,16 @@ def report_pages(data):
     for i in range(pages):
         last = i == pages - 1
         chunk = rows[i * PAGE_SIZE:(i + 1) * PAGE_SIZE]
-        columns = max(1, (len(chunk) + ROWS_PER_COLUMN - 1) // ROWS_PER_COLUMN)
+        columns = 1 if len(chunk) <= SINGLE_COLUMN_LIMIT else 2
         row_count = max(1, (len(chunk) + columns - 1) // columns)
         table_end = TABLE_Y + HEADER_HEIGHT + row_count * ROW_HEIGHT
-        height = table_end + (325 + panels * 30 if last else 52)
+        height = table_end + (210 + panels * 30 if last else 52)
         page = Page(height)
         _heading(page, data, i + 1, pages)
+        if len(chunk) > 1:
+            page.text(TABLE_X, 292, f"第 {chunk[0][0]}–{chunk[-1][0]} 笔 · 共 {len(rows)} 笔", 23, MUTED)
+        elif chunk:
+            page.text(TABLE_X, 292, f"第 {chunk[0][0]} 笔 · 共 {len(rows)} 笔", 23, MUTED)
         end = _entries(page, chunk, columns, row_count)
         if last:
             _summary(page, end, detail)
@@ -271,58 +278,83 @@ def _bet_report(data):
             if play != "std":
                 play = item["key"] if item["key"] in names else play
                 plays[play][tuple(item["content"])] += dec(item["amount"])
-    subtotals = []
-    for play, selections in sorted(plays.items(), key=lambda row: names.get(row[0], row[0])):
-        label = names.get(play, play)
-        if len(selections) == 1:
-            selection, = selections
-            values = "、".join(f"{value:02d}" if isinstance(value, int) else value for value in selection)
-            label = f"{label} · {values}"
-        subtotals.append((label, fmt(sum(selections.values()))))
-    return data["regions"][period["region"]], period["issue"], data["risk"]["numbers"], subtotals
+    groups = sorted(((names.get(play, play), selections) for play, selections in plays.items()), key=lambda row: row[0])
+    return data["regions"][period["region"]], period["issue"], data["risk"]["numbers"], groups
+
+
+def _whole_amount(value):
+    return int(dec(value).quantize(Decimal(1), rounding=ROUND_HALF_UP))
 
 
 def _net_result(value):
-    amount = dec(value)
-    if amount == 0:
-        return "持平 0.00"
-    if not _cents(amount):
-        return "亏  <0.01" if amount < 0 else "赚  <0.01"
-    return f"亏  {report_money(amount)}" if amount < 0 else f"赚  +{report_money(amount)}"
+    amount = _whole_amount(value)
+    if amount < 0:
+        return f"亏  {amount:,}", RED
+    if amount > 0:
+        return f"盈  +{amount:,}", PROFIT
+    return "持平 0", MUTED
 
 
 def _draw_description(draw):
     return f"{draw['draw_date']} · 来源：{' '.join(draw['source'].split())}"
 
 
+def _signed_net(amount):
+    if not amount:
+        return "0"
+    rounded = _cents(amount)
+    sign = "-" if amount < 0 else "+"
+    return sign + (fmt(abs(rounded)) if rounded else "<0.01")
+
+
 def text_bet_report(data):
-    region, issue, numbers, subtotals = _bet_report(data)
+    region, _, numbers, plays = _bet_report(data)
     draw = data["draw"]
+    lines = []
     if draw:
         drawn = ".".join(f"{number:02d}" for number in draw["numbers"])
-        animal = f"/{draw['special_zodiac']}" if draw.get("special_zodiac") else ""
-        lines = [f"已录入{region}开奖：{drawn}（特{draw['numbers'][-1]:02d}{animal}）",
-                 _draw_description(draw), "总结按以上号码结算"]
+        zodiac = f"/{draw['special_zodiac']}" if draw.get("special_zodiac") else ""
+        title = f"【当前已录入{region}开奖：{drawn}（特{draw['numbers'][-1]:02d}{zodiac}）】"
+        source = " ".join(draw["source"].split())
+        lines.extend((f"来源：{source}", "注意：总结将按以上号码结算"))
     else:
-        lines = [f"{region}待开奖"]
-    lines.extend(("", "特码风险 01–49 · 金额 / 赔付 / 净额"))
-    lines.extend(f"{row['number']:02d}各{row['amount']}   赔{report_money(row['payout'])}   {_net_result(row['net'])}"
-                 for row in numbers)
-    lines.append(f"【{region}特码】小计 {data['risk']['total']}")
-    if subtotals:
-        lines.append("")
-        lines.extend(f"【{label}】小计 {value}" for label, value in subtotals)
-    lines.extend(("", f"【{region}】合计 {data['total']}", f"统计金额 {data['total']} · 共 {len(data['orders'])} 笔",
-                  f"返水 {report_money(data['rebate_total'])}"))
-    return f"{region} {issue} · 报表", lines
+        title = f"【{region}待开奖】"
+
+    lines.extend(("", "当前统计："))
+    risks = sorted((row for row in numbers if dec(row["amount"])),
+                   key=lambda row: (-dec(row["amount"]), row["number"]))
+    lines.extend(f"{row['number']:02d}各{row['amount']}   {_signed_net(dec(row['net']))}" for row in risks)
+    lines.extend(("", f"【{region}特】小计：{data['risk']['total']}"))
+
+    staple_plays = {"特肖": 0, "平特肖": 1, "平特本命肖": 2}
+    for label, selections in sorted(plays, key=lambda row: staple_plays.get(row[0], len(staple_plays))):
+        name = {"平特肖": "平特", "单平码": "平码"}.get(label, label)
+        lines.extend(("", "--------"))
+        for selection, amount in sorted(selections.items(), key=lambda item: -item[1]):
+            values = tuple(f"{value:02d}" if isinstance(value, int) else str(value) for value in selection)
+            animal_selection = all(isinstance(value, str) and len(value) == 1 for value in selection)
+            label_text = ("" if animal_selection else "、").join(values)
+            prefix = "平特" if label == "平特肖" else ""
+            separator = "" if animal_selection and len(selection) == 1 else "="
+            lines.append(f"{prefix}{label_text}{separator}{fmt(amount)}")
+        lines.extend((f"【{region}{name}】小计：{fmt(sum(selections.values()))}", "--------"))
+    lines.extend(("", f"【{region}】合计：{data['total']}", "", f"=====总计：{data['total']}=====",
+                  f"【回水：{data['rebate_total']}】"))
+    return title, lines
 
 
 def bet_report_page(data):
-    region, issue, numbers, subtotals = _bet_report(data)
+    region, issue, numbers, plays = _bet_report(data)
     draw = data["draw"]
+    numbers = sorted(numbers, key=lambda row: (dec(row["net"]), row["number"]))
     rows = [(row["number"], row["amount"], row["payout"], row["net"]) for row in numbers]
     rows.append(("特码小计", data["risk"]["total"], None, None))
-    rows.extend((label, value, None, None) for label, value in subtotals)
+    for label, selections in plays:
+        if len(selections) == 1:
+            selection, = selections
+            values = "、".join(f"{value:02d}" if isinstance(value, int) else value for value in selection)
+            label = f"{label} · {values}"
+        rows.append((label, fmt(sum(selections.values())), None, None))
     top = 270 if draw else 202
     height = top + HEADER_HEIGHT + len(rows) * ROW_HEIGHT + 150
     page = Page(height, scale=1.5)
@@ -337,10 +369,13 @@ def bet_report_page(data):
 
     x = TABLE_X
     end = x + CONTENT_WIDTH
-    page.text(x + 4, top - 18, "01–49 逐号试算 · 净额 = 特码金额 − 特码返水 − 该号赔付", 23, MUTED)
+    description = "按试算净额从低到高排列"
+    if data["mixed_zodiac_cycles"]:
+        description += " · 本期含多个生肖版本，生肖按当前配置显示"
+    page.text(x + 4, top - 18, description, 23, MUTED)
     page.box(x, top, CONTENT_WIDTH, HEADER_HEIGHT, NAVY, radius=8)
     page.box(x, top + HEADER_HEIGHT // 2, CONTENT_WIDTH, HEADER_HEIGHT // 2, NAVY)
-    page.text(x + 24, top + 24, "号码 / 玩法", 25, WHITE, bold=True)
+    page.text(x + 24, top + 24, "号码 / 生肖 / 玩法", 25, WHITE, bold=True)
     page.text(x + 425, top + 24, "下注金额", 25, WHITE, bold=True, align="right")
     page.text(x + 665, top + 24, "预计赔付", 25, WHITE, bold=True, align="right")
     page.text(end - 24, top + 24, "开出后净额", 25, WHITE, bold=True, align="right")
@@ -354,19 +389,22 @@ def bet_report_page(data):
         if subtotal:
             page.text(x + 24, middle, label, 27, NAVY, bold=True, limit=210)
         else:
-            _number_ball(page, label, data["number_waves"][label - 1], x + 44, middle, diameter=34)
-        page.text(x + 425, middle, _display(amount), 28, INK, bold=True, align="right", limit=176)
+            wave = data["number_waves"][label - 1]
+            color = BALL_COLORS.get(wave, NAVY)
+            _number_ball(page, label, wave, x + 44, middle, diameter=34, outlined=True)
+            page.text(x + 74, middle, data["number_zodiacs"][label - 1], 27, color, bold=True)
+        page.text(x + 425, middle, f"{_whole_amount(amount):,}", 28, INK, bold=True, align="right", limit=176)
         if not subtotal:
-            page.text(x + 665, middle, report_money(payout), 28, INK, align="right", limit=206)
-            net_color = RED if net.startswith("-") else "#22654a" if net != "0" else MUTED
-            page.text(end - 24, middle, _net_result(net), 28, net_color, bold=True, align="right", limit=255)
+            page.text(x + 665, middle, f"{_whole_amount(payout):,}", 28, INK, align="right", limit=206)
+            result, net_color = _net_result(net)
+            page.text(end - 24, middle, result, 28, net_color, bold=True, align="right", limit=255)
         y += ROW_HEIGHT
     page.box(x, top, CONTENT_WIDTH, y - top, None, radius=8, border=RULE)
     page.box(x, y + 24, CONTENT_WIDTH, 70, "#eaf0f8", radius=8)
     page.text(x + 24, y + 59, f"{region}合计", 24, MUTED)
-    page.text(x + 192, y + 59, report_money(data["total"]), 34, NAVY, bold=True, limit=295)
+    page.text(x + 192, y + 59, f"{_whole_amount(data['total']):,}", 34, NAVY, bold=True, limit=295)
     page.text(x + 620, y + 59, "返水", 24, MUTED)
-    page.text(end - 24, y + 59, report_money(data["rebate_total"]), 34, NAVY, bold=True, align="right", limit=240)
+    page.text(end - 24, y + 59, f"{_whole_amount(data['rebate_total']):,}", 34, NAVY, bold=True, align="right", limit=240)
     return page.render()
 
 
@@ -380,6 +418,15 @@ def bet_report_image(directory, data):
 def report_font(size, bold=False):
     from PIL import ImageFont
 
+    font_path = environ.get("SIXCOUNT_REPORT_BOLD_FONT") if bold else None
+    font_path = font_path or environ.get("SIXCOUNT_REPORT_FONT")
+    if font_path:
+        try:
+            with Path(font_path).expanduser().open("rb") as font:
+                return ImageFont.truetype(font, size)
+        except OSError as error:
+            raise OSError("无法读取配置的中文报表字体，请核对字体路径及读取权限") from error
+
     folder = Path(environ.get("WINDIR", r"C:\Windows")) / "Fonts"
     names = ("msyhbd.ttc", "msyh.ttc", "simhei.ttf", "simsun.ttc", "msjh.ttc") if bold else (
         "msyh.ttc", "simsun.ttc", "simhei.ttf", "msjh.ttc")
@@ -388,7 +435,7 @@ def report_font(size, bold=False):
             return ImageFont.truetype(str(folder / name), size)
         except OSError:
             continue
-    raise OSError("图片总结需要在 Windows 安装可用的中文字体")
+    raise OSError("图片报表需要中文字体，请设置 SIXCOUNT_REPORT_FONT 或安装 Windows 中文字体")
 
 
 def draw_png(page):
@@ -417,5 +464,103 @@ def draw_png(page):
 def report_images(directory, data):
     for i, page in enumerate(report_pages(data), 1):
         path = Path(directory) / f"sixcount-{i}.png"
+        draw_png(page).save(path)
+        yield path
+
+
+def _order_text_lines(text, width, size):
+    font = report_font(size)
+    for paragraph in text.replace("\r\n", "\n").replace("\r", "\n").split("\n"):
+        if not paragraph:
+            yield ""
+        while paragraph:
+            lo, hi = 1, min(len(paragraph), width + 1)
+            while lo < hi:
+                middle = (lo + hi + 1) // 2
+                if font.getlength(paragraph[:middle]) <= width:
+                    lo = middle
+                else:
+                    hi = middle - 1
+            yield paragraph[:lo]
+            paragraph = paragraph[lo:]
+
+
+def _order_picture_rows(order):
+    yield "section", "下注原文", ""
+    for line in _order_text_lines(order["body"] or "无原文", 906, 28):
+        yield "text", line, ""
+    if order["corrected"]:
+        yield "section", "修正内容", ""
+        for line in _order_text_lines(order["corrected"], 906, 28):
+            yield "text", line, ""
+    if order["reason"]:
+        yield "section", "状态说明", ""
+        for line in _order_text_lines(order["reason"], 906, 28):
+            yield "text", line, ""
+    yield ORDER_DETAIL_HEADER
+    if not order["scopes"]:
+        yield "text", "暂无已保存的识别项", ""
+    for scope in order["scopes"]:
+        yield "scope", f"{scope['region']} · {scope['issue']} 期", f"小计 {_display(scope['amount'])}"
+        for item in scope["items"]:
+            label = RATE_TABLE.get(item["key"], RATE_TABLE.get(item["play"], (item["play"], None)))[0]
+            values = "、".join(f"{value:02d}" if type(value) is int else str(value) for value in item["content"])
+            pieces = iter(_order_text_lines(f"{label}  {values}", 660, 28))
+            yield "item", next(pieces), _display(item["amount"])
+            for line in pieces:
+                yield "text", line, ""
+
+
+def order_picture_pages(order):
+    """Render original text and persisted recognition items, one amount per item."""
+    rows = list(_order_picture_rows(order))
+    detail_start = rows.index(ORDER_DETAIL_HEADER)
+    rows_per_page = 23
+    page_count = (len(rows) + rows_per_page - 1) // rows_per_page
+    scopes = order["scopes"]
+    count = sum(len(scope["items"]) for scope in scopes)
+    total = _display(sum(dec(scope["amount"]) for scope in scopes))
+    last_item = 0
+    for index, start in enumerate(range(0, len(rows), rows_per_page), 1):
+        chunk = rows[start:start + rows_per_page]
+        if start > detail_start:
+            chunk.insert(0, ORDER_DETAIL_HEADER)
+        elif start + len(chunk) <= detail_start:
+            chunk.append(ORDER_DETAIL_HEADER)
+        page_items = sum(kind == "item" for kind, _, _ in chunk)
+        first_item = last_item + 1
+        last_item += page_items
+        if page_items:
+            item_range = f"{first_item}–{last_item}" if page_items > 1 else str(first_item)
+            caption = f"本页第 {item_range} 项 · {page_items} 项"
+        else:
+            caption = "本页无识别项"
+        page = Page(288 + len(chunk) * 46)
+        _paper(page)
+        page.box(24, 24, 1032, 114, NAVY, radius=15)
+        page.text(58, 81, f"查单图片  #{order['id']}", 45, WHITE, bold=True)
+        page.text(1020, 82, f"{index} / {page_count}", 23, WHITE, align="right")
+        page.box(52, 158, 976, 58, "#eaf0f8", radius=8)
+        page.text(74, 187, ORDER_STATES[order["status"]], 28, NAVY, bold=True)
+        page.text(255, 187, f"共 {count} 项", 27, MUTED, limit=255)
+        page.text(1001, 187, f"合计 {total}", 32, NAVY, bold=True, align="right", limit=459)
+        page.text(76, 240, caption, 24, MUTED)
+        for position, (kind, text, amount) in enumerate(chunk):
+            y = 263 + position * 46
+            heading = kind in ("section", "scope")
+            if heading or kind == "item":
+                fill = "#eaf0f8" if kind == "section" else "#f4f7fb"
+                page.box(52, y, 976, 45, fill, radius=4 if heading else 0)
+            page.text(76, y + 23, text, 27 if heading else 28, NAVY if heading else INK,
+                      bold=heading, limit=663 if amount else 912)
+            if amount:
+                page.text(1001, y + 23, amount, 26 if heading else 32, NAVY,
+                          bold=kind != "scope", align="right", limit=243)
+        yield page.render()
+
+
+def order_picture_images(directory, order):
+    for index, page in enumerate(order_picture_pages(order), 1):
+        path = Path(directory) / f"order-{order['id']}-{index}.png"
         draw_png(page).save(path)
         yield path

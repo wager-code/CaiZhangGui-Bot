@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <UseWindowsForms>true</UseWindowsForms>
+    <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <AssemblyName>SixCountDesktop</AssemblyName>
+    <Product>六叔统计机器人</Product>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../SixCount.DesignPreview/DeskControls.cs" Link="Shared/DeskControls.cs" />
+  </ItemGroup>
+</Project>

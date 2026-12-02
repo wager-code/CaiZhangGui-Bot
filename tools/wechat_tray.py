@@ -90,7 +90,8 @@ class ListenerHealth:
                     state = "timeout"
                 sessions[key] = {"state": state, "polled_at": self._polled_at[key],
                                  "read_at": self._read_at[key], "message_at": self._messages[key]}
-            return {"wechat_running": client_running, "outbound": self._outbound, "sessions": sessions}
+            return {"wechat_running": client_running, "outbound": self._outbound, "sessions": sessions,
+                    "problem": self._connection_error if client_running else None}
 
     def status(self, client_running):
         with self._lock:
@@ -108,7 +109,7 @@ class ListenerHealth:
                 color, label = "amber", "正在检查监听"
             else:
                 color, label = "red", "监听读库超时"
-            tooltip = (f"SixCount · {label}\n"
+            tooltip = (f"六叔统计机器人 · {label}\n"
                        f"读库 {display_time(self._last_read)}\n"
                        f"收消息 {display_time(self._last_message)}")
             if self._replies is not None:
@@ -178,7 +179,7 @@ class WindowsTray:
             with TemporaryDirectory(prefix="sixcount-tray-") as directory:
                 self._show(Path(directory))
         except Exception:
-            logging.exception("无法显示 SixCount 的 Windows 托盘状态")
+            logging.exception("无法显示六叔统计机器人的 Windows 托盘状态")
 
     def _show(self, directory):
         import pywintypes
@@ -214,7 +215,7 @@ class WindowsTray:
                     win32api.GetSystemMetrics(win32con.SM_CYSMICON), win32con.LR_LOADFROMFILE,
                 )
             # Explorer broadcasts TaskbarCreated to top-level windows.
-            window = win32gui.CreateWindow(atom, "SixCount", 0, 0, 0, 0, 0, 0, 0, instance, None)
+            window = win32gui.CreateWindow(atom, "六叔统计机器人", 0, 0, 0, 0, 0, 0, 0, instance, None)
             identity = (window, 1)
             warned = False
             while not self._stop.is_set():

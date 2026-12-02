@@ -10,3 +10,4 @@
 /src/number_categories.py -text
 /src/original_text_formats.py -text
 /src/recognition_review.py -text
+/tools/install_ubuntu.sh text eol=lf

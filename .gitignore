@@ -9,6 +9,10 @@ work/
 runtime/
 /local/
 dist/
+/desktop/**/bin/
+/desktop/**/obj/
+/@AutomationLog.txt
+/wechatauto_logs/
 node_modules/
 *.db
 *.db-*

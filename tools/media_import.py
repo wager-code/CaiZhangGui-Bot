@@ -9,6 +9,7 @@ import struct
 import subprocess
 import sys
 import wave
+from io import BytesIO
 from pathlib import Path, PureWindowsPath
 from tempfile import TemporaryDirectory
 
@@ -85,6 +86,18 @@ async def _image_text(pixels, width, height):
     return "\n".join(line.text for line in result.lines)
 
 
+def _linux_image_text(image):
+    buffer = BytesIO()
+    image.save(buffer, format="PNG")
+    command = os.getenv("SIXCOUNT_TESSERACT") or "tesseract"
+    try:
+        result = subprocess.run([command, "stdin", "stdout", "-l", "chi_sim"], input=buffer.getvalue(),
+                                capture_output=True, check=True, timeout=15)
+    except subprocess.SubprocessError as error:
+        raise RuntimeError("Linux 简体中文 OCR 未完成") from error
+    return result.stdout.decode("utf-8").strip()
+
+
 def recognize_image(path, image_format):
     from PIL import Image, ImageOps
 
@@ -96,6 +109,8 @@ def recognize_image(path, image_format):
             clean.thumbnail((2500, 2500))
     except (OSError, Image.DecompressionBombError) as error:
         raise RuleError("图片损坏或文件内容与格式不符") from error
+    if sys.platform == "linux":
+        return _linux_image_text(clean)
     return asyncio.run(_image_text(clean.tobytes(), clean.width, clean.height))
 
 
@@ -112,17 +127,24 @@ def _decode_silk(path):
         directory = Path(sys._MEIPASS) / "silk-codec"
     else:
         directory = Path(__file__).resolve().parents[1] / "local" / "silk-codec"
-    codec = directory / "silk.exe"
+    explicit = os.getenv("SIXCOUNT_SILK_CODEC")
+    name = "silk.exe" if sys.platform == "win32" else "silk"
+    codec = Path(explicit).expanduser().resolve() if explicit else directory / name
     if not codec.is_file():
         raise RuntimeError("本机未安装 SILK 解码组件")
     output = path.with_name("silk-decoded.wav")
     try:
         subprocess.run([str(codec), "decode", str(path), "-o", str(output)], check=True, timeout=20,
                        capture_output=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    except OSError as error:
+        raise RuntimeError("本机 SILK 解码组件无法启动") from error
+    except subprocess.SubprocessError as error:
+        raise RuleError("SILK 语音无法解码") from error
+    try:
         with wave.open(str(output), "rb") as audio:
             if not 1 <= audio.getnframes() <= MAX_AUDIO_SECONDS * audio.getframerate():
                 raise RuleError("语音须有内容且不超过 3 分钟")
-    except (subprocess.SubprocessError, OSError, wave.Error) as error:
+    except (OSError, EOFError, wave.Error) as error:
         raise RuleError("SILK 语音无法解码") from error
     return output
 
@@ -179,7 +201,7 @@ def transcribe_pcm(path):
 def recognize_attachment(kind, filename, encoded):
     extension, file_format, contents = decode_attachment(kind, filename, encoded)
     reader, recognize = {
-        "image": ("Windows 中文 OCR", recognize_image),
+        "image": ("Tesseract 中文 OCR" if sys.platform == "linux" else "Windows 中文 OCR", recognize_image),
         "voice": ("Vosk 中文语音识别", recognize_voice),
     }[kind]
     with TemporaryDirectory(prefix="sixcount-attachment-") as directory:

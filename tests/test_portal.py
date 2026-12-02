@@ -1,15 +1,25 @@
+from concurrent.futures import ThreadPoolExecutor
+from email.message import Message
+from http import HTTPStatus
+from io import BytesIO
 import json
 from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
+from threading import Barrier
+from types import SimpleNamespace
 import unittest
+from unittest.mock import Mock, patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "src"), str(ROOT)]
 
 from engine import RuleError
+from sixcount_customers import CustomerAccounts, CustomerSessionChanged
 from sixcount_ledger import Ledger
 from sixcount_portal import AccessAccounts, account_scenario, account_workspace
+from tools.portal import ACCOUNT_HEADER, COOKIE, PortalHandler, PortalServer
+from tools.ledger_backup import copy_ledger
 
 
 class PortalPrivacyTests(unittest.TestCase):
@@ -35,6 +45,24 @@ class PortalPrivacyTests(unittest.TestCase):
         registration = self.access.create("查账演示", role, chat, subject)
         return self.access.authenticate(registration["code"])
 
+    def test_public_port_keeps_proxy_requests_on_the_configured_origin(self):
+        host = "accounts.example.test"
+        with PortalServer(("127.0.0.1", 0), host, self.ledger, None, public_port=443) as server:
+            self.assertEqual(server.origin, f"https://{host}")
+            request = SimpleNamespace(server=server, headers={"Host": host, "Origin": server.origin}, _json=Mock())
+            self.assertTrue(PortalHandler._accept(request, writing=True))
+
+            request.headers["Origin"] = f"https://{host}:{server.server_port}"
+            self.assertFalse(PortalHandler._accept(request, writing=True))
+            request.headers = {"Host": f"{host}:{server.server_port}"}
+            self.assertFalse(PortalHandler._accept(request))
+
+        with PortalServer(("127.0.0.1", 0), host, self.ledger, None) as direct:
+            self.assertEqual(direct.origin, f"https://{host}:{direct.server_port}")
+        for port in (0, 65536):
+            with self.subTest(port=port), self.assertRaises(RuleError):
+                PortalServer(("127.0.0.1", 0), host, self.ledger, None, public_port=port)
+
     def test_customer_uses_sender_identity_and_conversation_scope(self):
         grant = self.grant("customer", self.room, "member-a")
         data = account_workspace(self.ledger, grant)
@@ -50,6 +78,80 @@ class PortalPrivacyTests(unittest.TestCase):
             account_workspace(self.ledger, grant, self.other_period)
         with self.assertRaisesRegex(RuleError, "没有风险试算权限"):
             account_scenario(self.ledger, grant, self.period, [2, 3, 4, 5, 6, 7, 1])
+
+    def test_login_replaces_its_current_session_when_capacity_is_full(self):
+        owner = self.access.create("同浏览器重登", "owner")
+        customer = self.grant("customer", self.room, "member-a")
+        with PortalServer(("127.0.0.1", 0), "accounts.example.test", self.ledger, None) as server:
+            def login(code, cookie=None):
+                body = json.dumps({"code": code}).encode()
+                request = PortalHandler.__new__(PortalHandler)
+                request.server = server
+                request.path = "/api/login"
+                request.headers = Message()
+                request.headers["Host"] = server.authority
+                request.headers["Origin"] = server.origin
+                request.headers["Content-Length"] = str(len(body))
+                request.headers["Content-Type"] = "application/json"
+                if cookie is not None:
+                    request.headers["Cookie"] = f"{COOKIE}={cookie}"
+                request.rfile = BytesIO(body)
+                request._json = Mock()
+                request.do_POST()
+                return request._json.call_args
+
+            with patch("tools.portal.MAX_SESSIONS", 2):
+                previous = login(owner["code"]).kwargs["session"]
+                unrelated = server.issue_session(customer)
+                self.assertEqual(login(owner["code"]).args[0], HTTPStatus.BAD_REQUEST)
+                self.assertEqual(login("incorrect", previous).args[0], HTTPStatus.UNAUTHORIZED)
+                self.assertEqual(server.grant(previous).id, owner["id"])
+
+                rotated = login(owner["code"], previous)
+                self.assertEqual(rotated.args[0], HTTPStatus.OK)
+                self.assertIsNone(server.grant(previous))
+                self.assertEqual(server.grant(rotated.kwargs["session"]).id, owner["id"])
+                self.assertEqual(server.grant(unrelated), customer)
+                self.assertEqual(len(server.sessions), 2)
+                self.assertEqual(login(owner["code"], previous).args[0], HTTPStatus.BAD_REQUEST)
+
+    def test_stale_tab_cannot_append_rows_or_sign_out_the_current_account(self):
+        first = self.grant("customer", self.room, "member-a")
+        current = self.grant("customer", self.room, "member-b")
+        self.assertEqual(first.name, current.name)
+        with PortalServer(("127.0.0.1", 0), "accounts.example.test", self.ledger, None) as server:
+            token = server.issue_session(current)
+
+            def call(path, account, *, post=False):
+                request = PortalHandler.__new__(PortalHandler)
+                request.server = server
+                request.path = path
+                request.headers = Message()
+                request.headers["Host"] = server.authority
+                request.headers["Origin"] = server.origin
+                request.headers["Cookie"] = f"{COOKIE}={token}"
+                request.headers[ACCOUNT_HEADER] = str(account.id)
+                request.headers["Content-Length"] = "2"
+                request.headers["Content-Type"] = "application/json"
+                request.rfile = BytesIO(b"{}")
+                request._json = Mock()
+                if post:
+                    request.do_POST()
+                else:
+                    request.do_GET()
+                return request._json.call_args
+
+            workspace = f"/api/workspace?period={self.period}"
+            self.assertEqual(call(workspace + "&before=1000", first).args[0], HTTPStatus.CONFLICT)
+            self.assertEqual(call("/api/logout", first, post=True).args[0], HTTPStatus.CONFLICT)
+            self.assertEqual(server.grant(token), current)
+            response = call(workspace, current).args
+            self.assertEqual(response[0], HTTPStatus.OK)
+            self.assertEqual(response[1]["profile"]["id"], str(current.id))
+            self.assertEqual(response[1]["workspace"]["total"], "200")
+            self.assertEqual(call("/api/logout", current, post=True).args[0], HTTPStatus.OK)
+            self.assertIsNone(server.grant(token))
+            self.assertEqual(call(workspace, current).args[0], HTTPStatus.UNAUTHORIZED)
 
     def test_owner_and_operator_read_the_live_ledger_with_separate_permissions(self):
         owner = self.grant("owner")
@@ -120,3 +222,101 @@ class PortalPrivacyTests(unittest.TestCase):
         operator = self.grant("operator", chat)
         self.ledger.save_chat("空会话", "group", "Macau", wechat_id="fixture-two@chatroom", chat_id=chat)
         self.assertIsNone(self.access.active(operator.id))
+
+    def test_password_customer_scope_applies_to_totals_orders_search_and_group_filter(self):
+        first = self.ledger.save_chat("客户一群", "group", "Macau", enabled=True, wechat_id="one@chatroom")
+        second = self.ledger.save_chat("客户二群", "group", "Macau", enabled=True, wechat_id="two@chatroom")
+        private = self.ledger.save_chat("其他客户群", "group", "Macau", enabled=True, wechat_id="private@chatroom")
+        self.post(first, "first", "01各10", "a")
+        self.post(second, "second", "02各20", "b")
+        hidden_order = self.post(private, "private", "03各999", "a")
+        accounts = CustomerAccounts(self.ledger)
+        password = "fixture-password"
+        accounts.create("客户甲", "Customer.A", password, ["one@chatroom", "two@chatroom"])
+        accounts.create("客户乙", "customer.b", password, ["private@chatroom"])
+        with self.assertRaisesRegex(RuleError, "已存在"):
+            accounts.create("重复账号", "customer.a", password, ["one@chatroom"])
+        with self.assertRaisesRegex(RuleError, "其他客户"):
+            accounts.create("重叠授权", "overlap", password, ["one@chatroom"])
+        self.assertIsNone(accounts.authenticate("overlap", password))
+        self.assertIsNone(accounts.authenticate("customer.a", "incorrect-value"))
+        self.assertNotIn("verifier", json.dumps(accounts.workspace()))
+        grant = accounts.authenticate("customer.a", password)
+        overview = account_workspace(self.ledger, grant)
+        self.assertEqual({group["id"] for group in overview["groups"]}, {first, second})
+        self.assertEqual(overview["workspace"]["total"], "30")
+        self.assertEqual(overview["workspace"]["count"], 2)
+        self.assertEqual(account_workspace(self.ledger, grant, chat=second)["workspace"]["total"], "20")
+        self.assertEqual(account_workspace(self.ledger, grant, query=f"#{hidden_order}")["workspace"]["orders"], [])
+        with self.assertRaisesRegex(RuleError, "找不到该群"):
+            account_workspace(self.ledger, grant, chat=private)
+        with self.assertRaisesRegex(RuleError, "找不到该期号"):
+            account_workspace(self.ledger, grant, self.other_period)
+        self.assertEqual(account_workspace(self.ledger, accounts.authenticate("customer.b", password))
+                         ["workspace"]["total"], "999")
+        self.ledger.save_chat("二群改了名字", "group", "Macau", enabled=True, wechat_id="two@chatroom", chat_id=second)
+        self.assertEqual(account_workspace(self.ledger, grant, chat=second)["workspace"]["orders"][0]["chat"],
+                         "二群改了名字")
+
+    def test_password_sessions_expire_on_group_change_reset_and_stop(self):
+        moved = self.ledger.save_chat("待换绑群", "group", "Macau", enabled=True, wechat_id="move@chatroom")
+        self.ledger.save_chat("第二组", "group", "Macau", enabled=True, wechat_id="keep@chatroom")
+        self.post(moved, "before", "01各777", "same-member")
+        with PortalServer(("127.0.0.1", 0), "accounts.example.test", self.ledger, None) as server:
+            original = server.customers.create("原归属", "original", "old-owner-password", ["move@chatroom"])
+            new = server.customers.create("新归属", "second", "new-owner-password", ["keep@chatroom"])
+            before = server.password_login("original", "old-owner-password")
+            old_token = server.issue_session(before)
+            new_token = server.issue_session(server.password_login("second", "new-owner-password"))
+
+            server.customers.update(original["id"], 1, groups=[])
+            self.assertIsNone(server.grant(old_token))
+            with self.assertRaises(CustomerSessionChanged):
+                account_workspace(self.ledger, before)
+            server.customers.update(new["id"], 1, groups=["move@chatroom", "keep@chatroom"])
+            self.assertIsNone(server.grant(new_token))
+            self.post(moved, "after", "01各12", "same-member")
+            after = server.password_login("second", "new-owner-password")
+            self.assertEqual(account_workspace(self.ledger, after, chat=moved)["workspace"]["total"], "12")
+            with self.assertRaisesRegex(RuleError, "已变更"):
+                server.customers.update(new["id"], 1, groups=["keep@chatroom"])
+            token = server.issue_session(after)
+            server.customers.update(new["id"], 2, password="reset-password")
+            self.assertIsNone(server.grant(token))
+            self.assertIsNone(server.password_login("second", "new-owner-password"))
+            token = server.issue_session(server.password_login("second", "reset-password"))
+            server.customers.update(new["id"], 3, enabled=False)
+            self.assertIsNone(server.grant(token))
+            self.assertIsNone(server.password_login("second", "reset-password"))
+            server.customers.update(new["id"], 4, enabled=True)
+            self.assertIsNotNone(server.password_login("second", "reset-password"))
+
+    def test_existing_ledger_upgrade_and_concurrent_group_registration(self):
+        group = self.ledger.save_chat("唯一绑定群", "group", "Macau", enabled=True, wechat_id="shared@chatroom")
+        self.post(group, "initial", "01各15", "member")
+        legacy = self.access.create("原版客户", "customer", self.room, "member-a")
+        with self.ledger.connect(write=True) as db:
+            db.execute("DROP TABLE portal_customer_group")
+            db.execute("DROP TABLE portal_customer")
+        ledger = Ledger(self.ledger.path)
+        accounts = CustomerAccounts(ledger)
+        begin = Barrier(2, timeout=5)
+
+        def register(username):
+            begin.wait()
+            try:
+                accounts.create(username, username, "test-only-password", ["shared@chatroom"])
+            except RuleError as error:
+                return str(error)
+            return "saved"
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            attempts = list(pool.map(register, ["agent.a", "agent.b"]))
+        self.assertCountEqual(attempts, ["saved", "有群已归属其他客户，请先解除原客户的绑定"])
+        self.assertEqual(len(accounts.workspace()["customers"]), 1)
+        winner = ["agent.a", "agent.b"][attempts.index("saved")]
+        restored = Ledger(copy_ledger(ledger.path, ledger.path.with_name("restored.sqlite3"), restore=True))
+        grant = CustomerAccounts(restored).authenticate(winner, "test-only-password")
+        self.assertEqual(account_workspace(restored, grant)["workspace"]["total"], "15")
+        previous_grant = AccessAccounts(restored).authenticate(legacy["code"])
+        self.assertEqual(account_workspace(restored, previous_grant)["workspace"]["total"], "100")

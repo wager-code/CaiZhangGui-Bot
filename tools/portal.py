@@ -8,9 +8,10 @@ import re
 import secrets
 import ssl
 import sys
+from collections import deque
 from http import HTTPStatus
 from http.cookies import CookieError, SimpleCookie
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 from threading import BoundedSemaphore, Lock
 from time import monotonic
@@ -20,12 +21,16 @@ ROOT = Path(sys._MEIPASS) if getattr(sys, "frozen", False) else Path(__file__).r
 sys.path[:0] = [str(ROOT / "src"), str(ROOT)]
 
 from engine import RuleError
+from sixcount_customers import CustomerAccounts, CustomerGrant, CustomerSessionChanged
 from sixcount_ledger import DEFAULT_DB, Ledger, dumps
 from sixcount_portal import AccessAccounts, RISK_ROLES, ROLES, account_scenario, account_workspace
+from tools.https_transport import BoundedTLSServer
+from tools.online_release import maintenance, ready
 from tools.serve import identifier
 
 
 COOKIE = "__Host-SixCount"
+ACCOUNT_HEADER = "X-SixCount-Account"
 SESSION_AGE = 12 * 60 * 60
 MAX_SESSIONS = 500
 PORTAL_FILES = {"/": ("portal.html", "text/html"), "/portal.css": ("portal.css", "text/css"),
@@ -33,54 +38,48 @@ PORTAL_FILES = {"/": ("portal.html", "text/html"), "/portal.css": ("portal.css",
 HOST = re.compile(r"(?=.{1,253}\Z)[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?\Z")
 
 
-class PortalServer(ThreadingHTTPServer):
-    def __init__(self, address, host, ledger, tls):
+class PortalServer(BoundedTLSServer):
+    def __init__(self, address, host, ledger, tls, *, public_port=None):
         if not isinstance(host, str) or not HOST.fullmatch(host):
             raise RuleError("访问主机名无效")
+        if public_port is not None and not 1 <= public_port <= 65535:
+            raise RuleError("对外 HTTPS 端口无效")
         self.ledger = ledger
         self.accounts = AccessAccounts(ledger)
-        self.tls = tls
+        self.customers = CustomerAccounts(ledger)
         self.sessions = {}
         self.session_lock = Lock()
-        self.capacity = BoundedSemaphore(24)
-        super().__init__(address, PortalHandler)
-        self.authority = host.lower() + (f":{self.server_port}" if self.server_port != 443 else "")
+        self.password_slots = BoundedSemaphore(2)
+        self.password_attempts = deque()
+        super().__init__(address, PortalHandler, tls)
+        origin_port = self.server_port if public_port is None else public_port
+        self.authority = host.lower() + (f":{origin_port}" if origin_port != 443 else "")
         self.origin = "https://" + self.authority
 
-    def get_request(self):
-        connection, address = super().get_request()
-        try:
-            connection.settimeout(10)
-            return self.tls.wrap_socket(connection, server_side=True, do_handshake_on_connect=False), address
-        except OSError:
-            connection.close()
-            raise
-
-    def process_request(self, request, address):
-        if not self.capacity.acquire(blocking=False):
-            self.shutdown_request(request)
-            return
-        try:
-            super().process_request(request, address)
-        except BaseException:
-            self.capacity.release()
-            raise
-
-    def process_request_thread(self, request, address):
-        try:
-            super().process_request_thread(request, address)
-        finally:
-            self.capacity.release()
-
-    def issue_session(self, grant):
+    def issue_session(self, grant, *, replaces=None):
         token = secrets.token_urlsafe(32)
+        previous = self._token_hash(replaces) if AccessAccounts.valid_code(replaces) else None
         now = monotonic()
         with self.session_lock:
             self.sessions = {key: value for key, value in self.sessions.items() if value[1] > now}
-            if len(self.sessions) >= MAX_SESSIONS:
+            if len(self.sessions) >= MAX_SESSIONS and previous not in self.sessions:
                 raise RuleError("当前会话已满，请稍后再试")
-            self.sessions[self._token_hash(token)] = (grant.id, now + SESSION_AGE)
+            self.sessions.pop(previous, None)
+            self.sessions[self._token_hash(token)] = (grant, now + SESSION_AGE)
         return token
+
+    def password_login(self, username, password):
+        now = monotonic()
+        with self.session_lock:
+            while self.password_attempts and self.password_attempts[0] <= now - 60:
+                self.password_attempts.popleft()
+            if len(self.password_attempts) >= 60 or not self.password_slots.acquire(blocking=False):
+                raise BlockingIOError
+            self.password_attempts.append(now)
+        try:
+            return self.customers.authenticate(username, password)
+        finally:
+            self.password_slots.release()
 
     def grant(self, token):
         if not AccessAccounts.valid_code(token):
@@ -93,7 +92,9 @@ class PortalServer(ThreadingHTTPServer):
             if session[1] <= monotonic():
                 self.sessions.pop(key, None)
                 return None
-        grant = self.accounts.active(session[0])
+        original = session[0]
+        grant = (self.customers.active(original.account, original.revision) if isinstance(original, CustomerGrant)
+                 else self.accounts.active(original.id))
         if grant is None:
             self.forget(token)
         return grant
@@ -132,11 +133,9 @@ class PortalHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
-    def _json(self, status, body, *, session=None, forget=False):
-        cookie = None
-        if session is not None or forget:
-            age = SESSION_AGE if session is not None else 0
-            cookie = f"{COOKIE}={session or ''}; Max-Age={age}; Path=/; Secure; HttpOnly; SameSite=Strict"
+    def _json(self, status, body, *, session=None):
+        cookie = None if session is None else (
+            f"{COOKIE}={session}; Max-Age={SESSION_AGE}; Path=/; Secure; HttpOnly; SameSite=Strict")
         self._send(status, dumps(body).encode("utf-8"), "application/json", cookie=cookie)
 
     def _accept(self, *, writing=False):
@@ -159,11 +158,19 @@ class PortalHandler(BaseHTTPRequestHandler):
     def _signed_in(self):
         grant = self.server.grant(self._cookie())
         if grant is None:
-            self._json(HTTPStatus.UNAUTHORIZED, {"error": "请重新登录"}, forget=True)
+            self._json(HTTPStatus.UNAUTHORIZED, {"error": "请重新登录"})
+            return None
+        expected = self.headers.get(ACCOUNT_HEADER)
+        if expected is not None and expected != str(grant.id):
+            self._json(HTTPStatus.CONFLICT, {"error": "查账账号已切换，请重新读取账本"})
+            return None
         return grant
 
     def do_GET(self):
         if not self._accept():
+            return
+        if maintenance():
+            self._json(HTTPStatus.SERVICE_UNAVAILABLE, {"error": "服务器正在升级，请稍后刷新"})
             return
         target = urlsplit(self.path)
         if target.path in PORTAL_FILES:
@@ -171,7 +178,7 @@ class PortalHandler(BaseHTTPRequestHandler):
             self._send(HTTPStatus.OK, (ROOT / "web" / name).read_bytes(), mime)
         elif target.path == "/api/profile":
             grant = self.server.grant(self._cookie())
-            self._json(HTTPStatus.OK, {"profile": grant.profile() if grant else None}, forget=grant is None)
+            self._json(HTTPStatus.OK, {"profile": grant.profile() if grant else None})
         elif target.path == "/api/workspace":
             grant = self._signed_in()
             if grant is None:
@@ -181,7 +188,11 @@ class PortalHandler(BaseHTTPRequestHandler):
                 data = account_workspace(
                     self.server.ledger, grant,
                     identifier(query.get("period", [None])[0], optional=True),
-                    query.get("q", [""])[0], identifier(query.get("before", [None])[0], optional=True))
+                    query.get("q", [""])[0], identifier(query.get("before", [None])[0], optional=True),
+                    chat=identifier(query.get("group", [None])[0], optional=True))
+            except CustomerSessionChanged as error:
+                self._json(HTTPStatus.UNAUTHORIZED, {"error": str(error)})
+                return
             except RuleError as error:
                 self._json(HTTPStatus.BAD_REQUEST, {"error": str(error)})
                 return
@@ -191,6 +202,9 @@ class PortalHandler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         if not self._accept(writing=True):
+            return
+        if maintenance():
+            self._json(HTTPStatus.SERVICE_UNAVAILABLE, {"error": "服务器正在升级，请稍后再试"})
             return
         path = urlsplit(self.path).path
         if path not in ("/api/login", "/api/logout", "/api/scenario"):
@@ -204,16 +218,25 @@ class PortalHandler(BaseHTTPRequestHandler):
             if not isinstance(body, dict):
                 raise RuleError("请求格式无效")
             if path == "/api/login":
-                grant = self.server.accounts.authenticate(body.get("code"))
+                if set(body) == {"username", "password"}:
+                    grant = self.server.password_login(body["username"], body["password"])
+                    message = "账号或密码错误，或账号当前不可用"
+                elif set(body) == {"code"}:
+                    grant = self.server.accounts.authenticate(body["code"])
+                    message = "访问码错误或已撤销"
+                else:
+                    raise RuleError("请选择登录方式")
                 if grant is None:
-                    self._json(HTTPStatus.UNAUTHORIZED, {"error": "访问码错误或已撤销"})
+                    self._json(HTTPStatus.UNAUTHORIZED, {"error": message})
                     return
-                session = self.server.issue_session(grant)
-                self.server.forget(self._cookie())
+                session = self.server.issue_session(grant, replaces=self._cookie())
                 self._json(HTTPStatus.OK, {"profile": grant.profile()}, session=session)
             elif path == "/api/logout":
+                if self.headers.get(ACCOUNT_HEADER) is not None and self._signed_in() is None:
+                    return
                 self.server.forget(self._cookie())
-                self._json(HTTPStatus.OK, {}, forget=True)
+                # Only login changes the cookie, so a late logout cannot erase a newer login.
+                self._json(HTTPStatus.OK, {})
             else:
                 grant = self._signed_in()
                 if grant is not None and grant.role not in RISK_ROLES:
@@ -222,17 +245,20 @@ class PortalHandler(BaseHTTPRequestHandler):
                     result = account_scenario(self.server.ledger, grant, identifier(body.get("period_id")),
                                               body.get("numbers"))
                     self._json(HTTPStatus.OK, result)
+        except BlockingIOError:
+            self._json(HTTPStatus.TOO_MANY_REQUESTS, {"error": "登录请求较多，请稍后重试"})
         except (ValueError, RecursionError) as error:
             self._json(HTTPStatus.BAD_REQUEST, {"error": str(error) if isinstance(error, RuleError) else "请求格式无效"})
 
 
 def main(argv=None, *, default_db=DEFAULT_DB):
-    parser = argparse.ArgumentParser(description=__doc__, prog="SixCount portal")
+    parser = argparse.ArgumentParser(description=__doc__, prog="六叔统计机器人 portal")
     actions = parser.add_subparsers(dest="action", required=True)
     serve = actions.add_parser("serve")
     serve.add_argument("--bind", default="127.0.0.1")
     serve.add_argument("--host", required=True)
     serve.add_argument("--port", type=int, default=8766)
+    serve.add_argument("--public-port", type=int, help="反向代理公开的 HTTPS 端口，默认与监听端口相同")
     serve.add_argument("--cert", type=Path, required=True)
     serve.add_argument("--key", type=Path, required=True)
     create = actions.add_parser("create")
@@ -248,7 +274,7 @@ def main(argv=None, *, default_db=DEFAULT_DB):
     args = parser.parse_args(argv)
     try:
         if not args.db.is_file():
-            raise RuleError("请指定已经建立的 SixCount 账本")
+            raise RuleError("请指定已经建立的六叔统计机器人账本")
         ledger = Ledger(args.db)
         if args.action == "serve":
             address = ipaddress.IPv4Address(args.bind)
@@ -257,7 +283,8 @@ def main(argv=None, *, default_db=DEFAULT_DB):
             tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
             tls.minimum_version = ssl.TLSVersion.TLSv1_2
             tls.load_cert_chain(args.cert, args.key)
-            with PortalServer((str(address), args.port), args.host, ledger, tls) as server:
+            with PortalServer((str(address), args.port), args.host, ledger, tls, public_port=args.public_port) as server:
+                ready("portal")
                 print(f"手机查账 {server.origin}", flush=True)
                 server.serve_forever()
         else:

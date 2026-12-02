@@ -1,0 +1,111 @@
+<UserControl x:Class="SixCount.WpfPreview.LoginView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             Loaded="FocusAccount">
+    <Grid Background="{StaticResource White}">
+        <Grid.ColumnDefinitions>
+            <ColumnDefinition Width="42*"/>
+            <ColumnDefinition Width="58*"/>
+        </Grid.ColumnDefinitions>
+
+        <Grid TextElement.Foreground="{StaticResource White}" ClipToBounds="True">
+            <Grid.Background>
+                <LinearGradientBrush StartPoint="0,0" EndPoint="1,1">
+                    <GradientStop Color="#132844" Offset="0"/>
+                    <GradientStop Color="#17345D" Offset="0.65"/>
+                    <GradientStop Color="#1C4682" Offset="1"/>
+                </LinearGradientBrush>
+            </Grid.Background>
+            <Border IsHitTestVisible="False">
+                <Border.Background>
+                    <DrawingBrush TileMode="Tile" Viewport="0,0,20,20" ViewportUnits="Absolute"
+                                  Viewbox="0,0,20,20" ViewboxUnits="Absolute">
+                        <DrawingBrush.Drawing>
+                            <GeometryDrawing Brush="#225F96D6" Geometry="M 2,1 A 1,1 0 1 0 2,3 A 1,1 0 1 0 2,1"/>
+                        </DrawingBrush.Drawing>
+                    </DrawingBrush>
+                </Border.Background>
+            </Border>
+            <Grid Margin="32,26">
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="*"/>
+                    <RowDefinition Height="Auto"/>
+                </Grid.RowDefinitions>
+                <StackPanel Orientation="Horizontal">
+                    <Control Template="{StaticResource BrandMark}" Width="39" Height="39" Focusable="False" IsTabStop="False"/>
+                    <TextBlock Text="财掌柜机器人" FontSize="17" FontWeight="SemiBold" VerticalAlignment="Center" Margin="11,0,0,0"/>
+                </StackPanel>
+                <StackPanel Grid.Row="1" VerticalAlignment="Center">
+                    <TextBlock Text="群聊运行台" FontSize="36" FontWeight="Bold"/>
+                    <TextBlock Text="查看群聊收发、监听状态和待补传消息。"
+                               Foreground="{StaticResource OnNavy}" FontSize="15" TextWrapping="Wrap" MaxWidth="300"
+                               HorizontalAlignment="Left" LineHeight="25" Margin="0,8,0,18"/>
+                    <Viewbox Height="150" StretchDirection="DownOnly" HorizontalAlignment="Left" IsHitTestVisible="False">
+                        <Grid Width="352" Height="150">
+                            <Path Data="M 28,118 H 110 L 131,97 H 295 L 317,75 H 339 M 16,34 H 79 L 101,56 H 264 L 288,32 H 332 M 176,15 V 136"
+                                  Stroke="#6B4E83CF" StrokeThickness="1" StrokeDashArray="4,5"/>
+                            <Path Data="M 53,53 H 99 L 128,76 H 147 M 53,106 H 99 L 128,76 M 205,76 H 243 L 270,53 H 298 M 243,76 L 270,106 H 298"
+                                  Stroke="#6CA6F9" StrokeThickness="1.5" StrokeLineJoin="Round"/>
+                            <Ellipse Width="87" Height="87" Fill="#244C82" Stroke="#4B75B0" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                            <Control Template="{StaticResource BrandMark}" Width="54" Height="54" Focusable="False" IsTabStop="False"/>
+                            <Canvas>
+                                <Ellipse Canvas.Left="39" Canvas.Top="46" Width="14" Height="14" Fill="#375D95" Stroke="#8EBEFF"/>
+                                <Ellipse Canvas.Left="39" Canvas.Top="99" Width="14" Height="14" Fill="#375D95" Stroke="#8EBEFF"/>
+                                <Ellipse Canvas.Left="298" Canvas.Top="46" Width="14" Height="14" Fill="#37699E" Stroke="#8EBEFF"/>
+                                <Ellipse Canvas.Left="298" Canvas.Top="99" Width="14" Height="14" Fill="#37699E" Stroke="#8EBEFF"/>
+                                <Ellipse Canvas.Left="43" Canvas.Top="50" Width="6" Height="6" Fill="#A4D1FF"/>
+                                <Ellipse Canvas.Left="43" Canvas.Top="103" Width="6" Height="6" Fill="#A4D1FF"/>
+                                <Ellipse Canvas.Left="302" Canvas.Top="50" Width="6" Height="6" Fill="#A4D1FF"/>
+                                <Ellipse Canvas.Left="302" Canvas.Top="103" Width="6" Height="6" Fill="#A4D1FF"/>
+                            </Canvas>
+                        </Grid>
+                    </Viewbox>
+                </StackPanel>
+                <StackPanel Grid.Row="2">
+                    <Border BorderBrush="#43648F" BorderThickness="0,1,0,0" Margin="0,0,0,13"/>
+                    <TextBlock Text="Windows 客户端预览" Foreground="{StaticResource OnNavy}" FontSize="12"/>
+                </StackPanel>
+            </Grid>
+        </Grid>
+
+        <ScrollViewer Grid.Column="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
+                      VerticalContentAlignment="Center" IsTabStop="False">
+            <StackPanel Width="344" MaxWidth="380" Margin="22,24" HorizontalAlignment="Center" VerticalAlignment="Center">
+                <TextBlock Text="客户端登录" FontSize="29" FontWeight="Bold" AutomationProperties.HeadingLevel="Level1"/>
+                <TextBlock Text="使用演示账号进入运行台。" Foreground="{StaticResource Muted}" Margin="0,6,0,21"/>
+
+                <Label x:Name="AccountLabel" Content="账号" Target="{Binding ElementName=AccountField}" FontWeight="SemiBold" Padding="0,0,0,6"/>
+                <Border Style="{StaticResource FieldChrome}">
+                    <TextBox x:Name="AccountField" Style="{StaticResource FormField}" MaxLength="64"
+                             AutomationProperties.LabeledBy="{Binding ElementName=AccountLabel}" TextChanged="ClearError"/>
+                </Border>
+
+                <Label x:Name="PasswordLabel" Content="密码" Target="{Binding ElementName=PasswordField}" FontWeight="SemiBold" Padding="0,13,0,6"/>
+                <Border Style="{StaticResource FieldChrome}">
+                    <PasswordBox x:Name="PasswordField" Style="{StaticResource FormField}" MaxLength="64"
+                                 AutomationProperties.LabeledBy="{Binding ElementName=PasswordLabel}" PasswordChanged="ClearError"/>
+                </Border>
+
+                <TextBlock x:Name="LoginError" Foreground="{StaticResource Error}" Visibility="Collapsed"
+                           AutomationProperties.LiveSetting="Assertive" TextWrapping="Wrap" Margin="0,7,0,0"/>
+                <Button x:Name="SignInButton" Content="登录" Style="{StaticResource PrimaryButton}" IsDefault="True"
+                        MinHeight="43" Margin="0,17,0,15" Click="SignIn"/>
+
+                <Border CornerRadius="8" Background="{StaticResource BlueTint}" Padding="12,9">
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="Auto"/>
+                        </Grid.ColumnDefinitions>
+                        <StackPanel VerticalAlignment="Center">
+                            <TextBlock Text="本机演示账号" FontWeight="SemiBold" FontSize="13"/>
+                            <TextBlock x:Name="DemoCredentials" Foreground="{StaticResource Muted}" FontSize="12" Margin="0,3,0,0"/>
+                        </StackPanel>
+                        <Button Grid.Column="1" Style="{StaticResource TextButton}" Content="填入演示账号" Click="FillDemo"/>
+                    </Grid>
+                </Border>
+            </StackPanel>
+        </ScrollViewer>
+    </Grid>
+</UserControl>

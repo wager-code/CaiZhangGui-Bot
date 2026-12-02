@@ -1,8 +1,12 @@
+import os
 from importlib.util import find_spec
 from pathlib import Path
 from sysconfig import get_path
 
 from PyInstaller.utils.hooks import collect_all, collect_dynamic_libs, collect_submodules
+
+if os.environ.get("SIXCOUNT_DEV_BUILD") != "1":
+    raise SystemExit("此配置会包含 SixCount 核心算法。仅用于明确指定的本机开发验收。")
 
 root = Path(SPECPATH).resolve().parent
 sdk_data, sdk_binaries, sdk_imports = collect_all("wechatauto")

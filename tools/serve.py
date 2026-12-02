@@ -1,10 +1,13 @@
 """Run the SixCount dashboard on this computer."""
 
 import argparse
+import hmac
 import json
 import logging
+import secrets
 import socket
 import sys
+from zipfile import BadZipFile
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -16,19 +19,23 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "src"), str(ROOT)]
 
 from engine import RuleError
-from sixcount_draws import fetch_draw, source_status
+from sixcount_activity import activity_page
+from sixcount_customers import CustomerAccounts
+from sixcount_draws import source_status
 from sixcount_import import MAX_FORWARD_BYTES, attachment_item, forward_items
 from sixcount_ledger import DEFAULT_DB, Ledger, dumps
 from sixcount_portal import AccessAccounts
 from sixcount_report import bet_report_page, report_pages
-from tools.draw_sync import watch_draw
+from tools.draw_sync import collect_draw, watch_draw
 from tools.listener_status import read_listener_status
 from tools.media_import import MAX_ATTACHMENT_REQUEST, recognize_attachment
+from tools.online_release import KINDS, ReleaseStore, maintenance, ready, release_root
 
 FILES = {
     "/": ("dashboard.html", "text/html"),
     "/dashboard.css": ("dashboard.css", "text/css"),
     "/dashboard.js": ("dashboard.js", "text/javascript"),
+    "/releases.js": ("releases.js", "text/javascript"),
 }
 MAX_REQUEST = 120_000
 IMPORT_ROUTES = {"/api/imports", "/api/imports/attach"}
@@ -59,6 +66,7 @@ def connection_workspace(ledger, *, chat_id, state, before):
         else:
             chat["connection"] = sessions.get(binding) or {"state": "checking"}
     data["listener_active"] = snapshot is not None
+    data["listener_problem"] = snapshot.get("problem") if snapshot else None
     data["outbound"] = snapshot.get("outbound") if snapshot else None
     data["reply_enabled"] = snapshot.get("reply_enabled") if snapshot else None
     return data
@@ -69,7 +77,15 @@ class DashboardServer(ThreadingHTTPServer):
         self.ledger = ledger
         self.auto_draw = auto_draw
         self.portal_accounts = AccessAccounts(ledger)
+        self.customer_accounts = CustomerAccounts(ledger)
+        self.draw_preview_key = secrets.token_bytes(32)
+        root = release_root()
+        self.releases = ReleaseStore(root) if root is not None else None
         super().__init__(("127.0.0.1", port), DashboardHandler)
+
+    def manual_draw_signature(self, period_id, numbers, draw_date):
+        payload = dumps([period_id, numbers, draw_date]).encode("utf-8")
+        return hmac.digest(self.draw_preview_key, payload, "sha256").hex()
 
     def server_bind(self):
         if sys.platform == "win32":
@@ -110,9 +126,31 @@ class DashboardHandler(BaseHTTPRequestHandler):
         if not self.guarded():
             return
         target = urlsplit(self.path)
-        if target.path in FILES:
+        if target.path == "/api/releases":
+            releases = self.server.releases
+            self.send_json(HTTPStatus.OK, {"enabled": releases is not None, **(releases.report() if releases else {})})
+        elif target.path in FILES:
             name, mime = FILES[target.path]
             self.send_bytes(HTTPStatus.OK, (ROOT / "web" / name).read_bytes(), mime)
+        elif maintenance():
+            self.send_json(HTTPStatus.SERVICE_UNAVAILABLE, {"error": "服务器正在升级，请稍后刷新"})
+        elif target.path == "/api/customers":
+            self.send_json(HTTPStatus.OK, self.server.customer_accounts.workspace())
+        elif target.path == "/api/chat-command-aliases":
+            try:
+                chat_id = identifier(parse_qs(target.query).get("chat", [None])[0])
+                self.send_json(HTTPStatus.OK, self.server.ledger.chat_command_aliases(chat_id))
+            except RuleError as exc:
+                self.send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+        elif target.path == "/api/draws":
+            query = parse_qs(target.query)
+            try:
+                rows, next_before = self.server.ledger.draw_periods(
+                    query.get("region", [None])[0], query.get("issue", [""])[0],
+                    identifier(query.get("before", [None])[0], optional=True))
+                self.send_json(HTTPStatus.OK, {"rows": rows, "next_before": next_before, "sources": source_status()})
+            except RuleError as exc:
+                self.send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
         elif target.path == "/api/portal-accounts":
             query = parse_qs(target.query)
             role = query.get("role", [None])[0]
@@ -139,7 +177,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 self.send_json(HTTPStatus.OK, data)
             except RuleError as exc:
                 self.send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
-        elif target.path in ("/api/orders", "/api/connections"):
+        elif target.path in ("/api/orders", "/api/connections", "/api/message-log"):
             query = parse_qs(target.query)
             try:
                 chat = identifier(query.get("chat", [None])[0], optional=True)
@@ -147,9 +185,19 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 if target.path == "/api/orders":
                     data = self.server.ledger.search_orders(chat_id=chat, before=before,
                         text=query.get("q", [""])[0], status=query.get("status", ["all"])[0])
-                else:
+                elif target.path == "/api/connections":
                     data = connection_workspace(self.server.ledger, chat_id=chat, before=before,
                                                 state=query.get("state", ["pending"])[0])
+                else:
+                    ledger = self.server.ledger
+                    try:
+                        events, next_before = activity_page(ledger.path, chat_id=chat, before=before,
+                                                            direction=query.get("direction", ["all"])[0])
+                    except ValueError as error:
+                        raise RuleError(str(error)) from error
+                    with ledger.connect() as db:
+                        chats = [dict(row) for row in db.execute("SELECT id, name FROM chat ORDER BY name, id")]
+                    data = {"chats": chats, "events": events, "next_before": next_before}
                 self.send_json(HTTPStatus.OK, data)
             except RuleError as exc:
                 self.send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
@@ -175,7 +223,13 @@ class DashboardHandler(BaseHTTPRequestHandler):
     def do_POST(self):
         if not self.guarded():
             return
+        if maintenance():
+            self.send_json(HTTPStatus.SERVICE_UNAVAILABLE, {"error": "服务器正在升级，请稍后再试"})
+            return
         try:
+            if self.path.startswith("/api/releases/"):
+                self.release_action()
+                return
             if self.headers.get_content_type() != "application/json":
                 raise RuleError("请求须使用 JSON")
             length = int(self.headers.get("Content-Length", 0))
@@ -186,15 +240,57 @@ class DashboardHandler(BaseHTTPRequestHandler):
             if not isinstance(body, dict):
                 raise RuleError("请求格式无效")
             self.send_json(HTTPStatus.OK, self.mutate(self.path, body))
-        except (RuleError, ValueError, RecursionError) as exc:
+        except (RuleError, ValueError, RecursionError, BadZipFile) as exc:
             message = str(exc) if isinstance(exc, RuleError) else "请求格式无效"
             self.send_json(HTTPStatus.BAD_REQUEST, {"error": message})
         except Exception:
             logging.exception("后台请求处理失败")
             self.send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": "后台处理失败，请查看程序日志"})
 
+    def release_action(self):
+        store = self.server.releases
+        parts = self.path.removeprefix("/api/releases/").split("/")
+        if store is None or len(parts) != 2 or parts[0] not in KINDS or parts[1] not in ("stage", "apply"):
+            self.send_json(HTTPStatus.NOT_FOUND, {"error": "发布操作不可用"})
+            return
+        if self.headers.get("Origin") != f"http://{self.headers.get('Host')}":
+            self.send_json(HTTPStatus.FORBIDDEN, {"error": "请从本机工作台发布"})
+            return
+        lengths = self.headers.get_all("Content-Length", [])
+        if len(lengths) != 1 or self.headers.get("Transfer-Encoding") or not lengths[0].isascii() or not lengths[0].isdecimal():
+            raise RuleError("发布请求长度无效")
+        kind, action = parts
+        length = int(lengths[0])
+        try:
+            if action == "stage" and self.headers.get_content_type() == "application/octet-stream":
+                self.connection.settimeout(30)
+                store.stage(kind, self.rfile, length)
+            elif action == "apply" and self.headers.get_content_type() == "application/json" and 0 < length <= 256:
+                body = json.loads(self.rfile.read(length))
+                if not isinstance(body, dict) or set(body) != {"sha256"}:
+                    raise ValueError("请指定候选版本")
+                store.apply(kind, body["sha256"])
+            else:
+                raise ValueError("发布请求格式无效")
+        except (ValueError, BadZipFile) as error:
+            raise RuleError(str(error)) from error
+        self.send_json(HTTPStatus.OK, store.report())
+
     def mutate(self, route, body):
         ledger = self.server.ledger
+        if route in ("/api/chat-command-aliases", "/api/chat-command-aliases/delete"):
+            chat_id = identifier(body.get("chat_id"))
+            if "wechat_id" not in body or (body["wechat_id"] is not None and not isinstance(body["wechat_id"], str)):
+                raise RuleError("请重新打开群指令设置")
+            expected_id = body["wechat_id"]
+            if route.endswith("/delete"):
+                ledger.delete_command_alias(chat_id, expected_id, identifier(body.get("id")), identifier(body.get("revision")))
+            else:
+                alias_id = identifier(body.get("id"), optional=True)
+                revision = identifier(body.get("revision")) if alias_id is not None else None
+                ledger.save_command_alias(chat_id, expected_id, body.get("alias"), body.get("command"),
+                                          alias_id=alias_id, revision=revision)
+            return ledger.chat_command_aliases(chat_id)
         if route == "/api/scenario-risk":
             return ledger.scenario_risk(identifier(body.get("period_id")),
                                         identifier(body.get("chat"), optional=True), body.get("numbers"))
@@ -204,6 +300,15 @@ class DashboardHandler(BaseHTTPRequestHandler):
         if route == "/api/portal-accounts/revoke":
             self.server.portal_accounts.revoke(identifier(body.get("id")))
             return {}
+        if route == "/api/customers":
+            return self.server.customer_accounts.create(
+                body.get("name"), body.get("username"), body.get("password"), body.get("groups"))
+        if route == "/api/customers/update":
+            changes = {key: body[key] for key in ("name", "groups", "enabled", "password") if key in body}
+            if not changes or None in changes.values():
+                raise RuleError("请填写要修改的内容")
+            return self.server.customer_accounts.update(identifier(body.get("id")),
+                                                        identifier(body.get("revision")), **changes)
         if route in ("/api/transfers", "/api/recipient-cash"):
             token = body.get("request_id")
             if not isinstance(token, str) or len(token) != 36:
@@ -277,17 +382,27 @@ class DashboardHandler(BaseHTTPRequestHandler):
             return ledger.review_reply(identifier(body.get("id")), body.get("state"), body.get("attempt"),
                                        body.get("action"), body.get("reason"), body.get("checked"))
         if route == "/api/draws":
-            ledger.store_draw(identifier(body.get("period_id")), body.get("numbers"), body.get("date"), "人工录入")
+            period_id = identifier(body.get("period_id"))
+            if "attempt" in body:
+                ledger.confirm_collected_draw(period_id, body["attempt"])
+            else:
+                signature = body.get("review")
+                numbers, draw_date = body.get("numbers"), body.get("date")
+                if (not isinstance(signature, str) or len(signature) != 64 or not signature.isascii()
+                        or not hmac.compare_digest(signature, self.server.manual_draw_signature(period_id, numbers, draw_date))):
+                    raise RuleError("请先预览并核对本次录入的号码")
+                ledger.store_draw(period_id, numbers, draw_date, "人工录入")
             return {}
+        if route == "/api/draws/preview":
+            period_id = identifier(body.get("period_id"))
+            preview = ledger.preview_manual_draw(period_id, body.get("numbers"), body.get("date"))
+            return preview | {"review": self.server.manual_draw_signature(period_id, preview["numbers"], preview["draw_date"])}
         if route == "/api/draws/sync":
             period_id = identifier(body.get("period_id"))
-            with ledger.connect() as db:
-                period = db.execute("SELECT region, issue FROM period WHERE id=?", (period_id,)).fetchone()
-            if period is None:
-                raise RuleError("期号不存在")
-            numbers, date, source = fetch_draw(period["region"], period["issue"])
-            ledger.store_draw(period_id, numbers, date, source, expected_issue=period["issue"], expected_region=period["region"])
-            return {}
+            candidate = collect_draw(ledger, period_id)
+            if candidate is None:
+                raise RuleError("该期采集状态已变更，请刷新后查看")
+            return candidate
         if route == "/api/rates":
             ledger.update_rates(body.get("rates"), body.get("cycle"))
             return {}
@@ -311,10 +426,11 @@ def main():
 
 def run_dashboard(server):
     with server:
+        ready("dashboard")
         stop = Event()
         if server.auto_draw:
             Thread(target=watch_draw, args=(server.ledger, stop), name="sixcount-draw", daemon=True).start()
-        print(f"SixCount http://127.0.0.1:{server.server_port}", flush=True)
+        print(f"六叔统计机器人 http://127.0.0.1:{server.server_port}", flush=True)
         try:
             server.serve_forever()
         except KeyboardInterrupt:

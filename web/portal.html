@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#183b2d">
-  <title>SixCount 查账</title>
+  <title>六叔统计机器人 · 查账</title>
   <link rel="icon" href="/portal.svg" type="image/svg+xml">
   <link rel="stylesheet" href="/portal.css">
   <script src="/portal.js" defer></script>
@@ -12,18 +12,24 @@
 <body>
   <header class="site-header">
     <div class="shell">
-      <a class="brand" href="/"><span class="brand-mark" aria-hidden="true">S</span>SixCount</a>
+      <a class="brand" href="/"><span class="brand-mark" aria-hidden="true">六</span>六叔统计机器人</a>
       <span id="identity" class="identity" hidden></span>
     </div>
   </header>
   <main class="shell workspace">
     <section id="login" class="login-panel" aria-labelledby="login-title" hidden>
       <h1 id="login-title">查账登录</h1>
-      <p class="muted">输入由账本管理员发给你的访问码。</p>
-      <form id="login-form">
+      <p class="muted" id="login-help">使用管理员开通的账号查看名下群账单。</p>
+      <form id="password-login-form">
+        <label>登录账号<input name="username" autocomplete="username" maxlength="64" autocapitalize="none" spellcheck="false" required></label>
+        <label>密码<input name="password" type="password" autocomplete="current-password" maxlength="128" required></label>
+        <button class="primary" type="submit">登录</button>
+      </form>
+      <form id="login-form" hidden>
         <label>访问码<input name="code" type="password" minlength="43" maxlength="43" autocomplete="current-password" required></label>
         <button class="primary" type="submit">登录</button>
       </form>
+      <button id="login-mode" type="button">使用访问码登录</button>
     </section>
     <p id="notice" class="notice" role="status">正在连接账本…</p>
     <section id="board" aria-labelledby="board-title" hidden>
@@ -31,7 +37,10 @@
         <h1 id="board-title">账单</h1>
         <div class="actions"><button type="button" id="refresh">刷新</button><button type="button" id="logout">退出</button></div>
       </header>
-      <label id="period-field" class="period-field">账期<select id="period"></select></label>
+      <div class="bill-filters">
+        <label id="group-field" class="period-field" hidden>群范围<select id="group"></select></label>
+        <label id="period-field" class="period-field">账期<select id="period"></select></label>
+      </div>
       <section id="totals" aria-label="本期汇总"></section>
       <section id="risk" aria-labelledby="risk-title" hidden>
         <details id="number-risk">

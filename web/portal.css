@@ -30,7 +30,7 @@ button:disabled { cursor: wait; opacity: .65; }
 .site-header { background: var(--forest); color: white; }
 .site-header .shell { display: flex; justify-content: space-between; gap: 12px; align-items: center; min-height: 60px; }
 .brand { display: flex; gap: 9px; align-items: center; color: inherit; font-weight: 660; text-decoration: none; }
-.brand-mark { display: grid; place-items: center; width: 27px; height: 27px; border: 1px solid #a6c6b6; border-radius: 8px; }
+.brand-mark { display: grid; place-items: center; flex: none; width: 27px; height: 27px; border: 1px solid #a6c6b6; border-radius: 8px; }
 .identity { font-size: .81rem; color: #d4e5db; text-align: right; overflow-wrap: anywhere; }
 .workspace { padding: 22px 0 44px; }
 .login-panel, #risk, #details, .figures { border: 1px solid var(--line); background: var(--paper); border-radius: 12px; }
@@ -41,6 +41,9 @@ button:disabled { cursor: wait; opacity: .65; }
 .notice[data-error="true"] { color: var(--danger); }
 .board-header, .actions, .search { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
 .period-field { display: grid; gap: 5px; max-width: 290px; margin: 12px 0; }
+.bill-filters { display:flex; flex-wrap:wrap; gap:0 16px; }
+.bill-filters .period-field { flex:1 1 155px; max-width:290px; }
+.bill-filters select { width:100%; min-width:0; }
 label { display: grid; gap: 5px; font-size: .91rem; }
 .section-note { margin: 0 0 8px; color: var(--muted); font-size: .88rem; overflow-wrap: anywhere; }
 .figures { display: grid; grid-template-columns: repeat(4,minmax(0,1fr)); margin: 0 0 12px; padding: 5px 4px; }

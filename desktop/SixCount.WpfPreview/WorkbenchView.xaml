@@ -1,0 +1,254 @@
+<UserControl x:Class="SixCount.WpfPreview.WorkbenchView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             Loaded="FocusWorkbench">
+    <Grid Background="{StaticResource Workspace}">
+        <Grid.ColumnDefinitions>
+            <ColumnDefinition Width="172"/>
+            <ColumnDefinition Width="*"/>
+        </Grid.ColumnDefinitions>
+
+        <Grid Background="{StaticResource Navy}" TextElement.Foreground="{StaticResource White}">
+            <Grid.RowDefinitions>
+                <RowDefinition Height="*"/>
+                <RowDefinition Height="Auto"/>
+            </Grid.RowDefinitions>
+            <StackPanel Margin="13,22,13,0">
+                <StackPanel Orientation="Horizontal" Margin="3,0,0,24">
+                    <Control Template="{StaticResource BrandMark}" Width="32" Height="32" Focusable="False" IsTabStop="False"/>
+                    <TextBlock Text="财掌柜机器人" FontSize="15" FontWeight="SemiBold" Margin="8,0,0,0" VerticalAlignment="Center"/>
+                </StackPanel>
+                <Button x:Name="WorkbenchNav" Style="{StaticResource SidebarButton}" Background="{StaticResource Blue}"
+                        Foreground="{StaticResource White}" MinHeight="42" Click="ResetFilters" AutomationProperties.Name="运行台">
+                    <StackPanel Orientation="Horizontal">
+                        <Path Style="{StaticResource Icon}" Data="{StaticResource MonitorIcon}" Stroke="{StaticResource White}"/>
+                        <TextBlock Text="运行台" Margin="10,0,0,0" VerticalAlignment="Center"/>
+                    </StackPanel>
+                </Button>
+                <TextBlock Text="监听群聊" Foreground="{StaticResource OnNavy}" FontSize="12" Margin="12,26,0,8"/>
+                <Button x:Name="FirstGroupNav" Style="{StaticResource SidebarButton}" Click="FilterFirstGroup">
+                    <StackPanel Orientation="Horizontal">
+                        <Path Style="{StaticResource Icon}" Data="{StaticResource GroupIcon}" Stroke="{StaticResource OnNavy}"/>
+                        <TextBlock x:Name="FirstGroupName" Margin="10,0,0,0" VerticalAlignment="Center"/>
+                    </StackPanel>
+                </Button>
+                <Button x:Name="SecondGroupNav" Style="{StaticResource SidebarButton}" Click="FilterSecondGroup" Margin="0,3,0,0">
+                    <StackPanel Orientation="Horizontal">
+                        <Path Style="{StaticResource Icon}" Data="{StaticResource GroupIcon}" Stroke="{StaticResource OnNavy}"/>
+                        <TextBlock x:Name="SecondGroupName" Margin="10,0,0,0" VerticalAlignment="Center"/>
+                    </StackPanel>
+                </Button>
+            </StackPanel>
+
+            <StackPanel Grid.Row="1" Margin="16,0,16,18">
+                <Border BorderBrush="{StaticResource NavyHover}" BorderThickness="0,1,0,0" Margin="0,0,0,13"/>
+                <StackPanel Orientation="Horizontal">
+                    <Ellipse Width="7" Height="7" Fill="#80BAFF" VerticalAlignment="Center" Margin="0,0,8,0"/>
+                    <TextBlock Text="本机演示" Foreground="{StaticResource OnNavy}" FontSize="12"/>
+                </StackPanel>
+            </StackPanel>
+        </Grid>
+
+        <Grid Grid.Column="1">
+            <Grid.RowDefinitions>
+                <RowDefinition Height="65"/>
+                <RowDefinition Height="*"/>
+            </Grid.RowDefinitions>
+            <Border Background="{StaticResource White}" BorderBrush="{StaticResource Line}" BorderThickness="0,0,0,1" Padding="24,0">
+                <DockPanel LastChildFill="True">
+                    <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                        <Border Background="{StaticResource BlueTint}" CornerRadius="15" Width="30" Height="30">
+                            <TextBlock Text="D" Foreground="{StaticResource Blue}" FontWeight="SemiBold"
+                                       HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        </Border>
+                        <TextBlock x:Name="CurrentAccount" FontWeight="SemiBold" VerticalAlignment="Center" Margin="8,0,10,0"/>
+                        <Border Width="1" Height="19" Background="{StaticResource Line}" Margin="4,0,9,0"/>
+                        <Button Content="退出登录" Style="{StaticResource TextButton}" Click="SignOut"/>
+                    </StackPanel>
+                    <TextBlock Text="运行台" FontSize="24" FontWeight="Bold" VerticalAlignment="Center" AutomationProperties.HeadingLevel="Level1"/>
+                </DockPanel>
+            </Border>
+
+            <Grid Grid.Row="1" Margin="24,18,24,21">
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="*"/>
+                </Grid.RowDefinitions>
+                <DockPanel Margin="0,0,0,12" LastChildFill="True">
+                    <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+                        <Button x:Name="ConnectionButton" Style="{StaticResource ButtonBase}"
+                                MinWidth="112" Click="ToggleConnection" Margin="0,0,8,0"/>
+                        <Button x:Name="ListeningButton" Style="{StaticResource PrimaryButton}" MinWidth="112" Click="ToggleListening"/>
+                    </StackPanel>
+                    <TextBlock Text="运行概况" FontSize="16" FontWeight="Bold" VerticalAlignment="Center" AutomationProperties.HeadingLevel="Level2"/>
+                </DockPanel>
+
+                <Grid Grid.Row="1" Margin="0,0,0,16">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="10"/>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="10"/>
+                        <ColumnDefinition Width="*"/>
+                    </Grid.ColumnDefinitions>
+                    <Border Style="{StaticResource StatusCard}">
+                        <StackPanel>
+                            <StackPanel Orientation="Horizontal">
+                                <Border Style="{StaticResource CardIcon}">
+                                    <Path Style="{StaticResource Icon}" Data="{StaticResource ServerIcon}" Stroke="{StaticResource Blue}"/>
+                                </Border>
+                                <TextBlock Text="服务器连接" Foreground="{StaticResource Muted}" VerticalAlignment="Center"/>
+                            </StackPanel>
+                            <StackPanel Orientation="Horizontal" Margin="2,7,0,0">
+                                <Ellipse x:Name="ConnectionDot" Width="7" Height="7" Margin="0,1,7,0" VerticalAlignment="Center"/>
+                                <TextBlock x:Name="ConnectionState" FontSize="19" FontWeight="SemiBold" AutomationProperties.LiveSetting="Polite"/>
+                            </StackPanel>
+                        </StackPanel>
+                    </Border>
+                    <Border Grid.Column="2" Style="{StaticResource StatusCard}">
+                        <StackPanel>
+                            <StackPanel Orientation="Horizontal">
+                                <Border Style="{StaticResource CardIcon}">
+                                    <Path Style="{StaticResource Icon}" Data="{StaticResource ListenIcon}" Stroke="{StaticResource Blue}"/>
+                                </Border>
+                                <TextBlock Text="群聊监听" Foreground="{StaticResource Muted}" VerticalAlignment="Center"/>
+                            </StackPanel>
+                            <StackPanel Orientation="Horizontal" Margin="2,7,0,0">
+                                <Ellipse x:Name="ListeningDot" Width="7" Height="7" Margin="0,1,7,0" VerticalAlignment="Center"/>
+                                <TextBlock x:Name="ListeningState" FontSize="19" FontWeight="SemiBold" AutomationProperties.LiveSetting="Polite"/>
+                            </StackPanel>
+                        </StackPanel>
+                    </Border>
+                    <Border Grid.Column="4" Style="{StaticResource StatusCard}">
+                        <StackPanel>
+                            <StackPanel Orientation="Horizontal">
+                                <Border Style="{StaticResource CardIcon}">
+                                    <Path Style="{StaticResource Icon}" Data="{StaticResource QueueIcon}" Stroke="{StaticResource Blue}"/>
+                                </Border>
+                                <TextBlock Text="待补传" Foreground="{StaticResource Muted}" VerticalAlignment="Center"/>
+                            </StackPanel>
+                            <TextBlock Margin="2,5,0,0" VerticalAlignment="Center">
+                                <Run x:Name="PendingCount" FontSize="23" FontWeight="SemiBold" FontFamily="Segoe UI"/>
+                                <Run Text=" 条" Foreground="{StaticResource Muted}" FontSize="13"/>
+                            </TextBlock>
+                        </StackPanel>
+                    </Border>
+                </Grid>
+
+                <Border Grid.Row="2" Style="{StaticResource Card}">
+                    <Grid>
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto"/>
+                            <RowDefinition Height="*"/>
+                            <RowDefinition Height="Auto"/>
+                        </Grid.RowDefinitions>
+                        <DockPanel Margin="15,11" LastChildFill="True">
+                            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+                                <ComboBox x:Name="GroupFilter" Height="32" Width="122" Margin="0,0,8,0"
+                                          Padding="8,0" VerticalContentAlignment="Center" AutomationProperties.Name="筛选群聊"/>
+                                <ComboBox x:Name="DirectionFilter" Height="32" Width="100"
+                                          Padding="8,0" VerticalContentAlignment="Center" AutomationProperties.Name="筛选收发方向"/>
+                            </StackPanel>
+                            <TextBlock Text="群聊收发日志" FontSize="16" FontWeight="Bold" VerticalAlignment="Center"
+                                       AutomationProperties.HeadingLevel="Level2"/>
+                        </DockPanel>
+
+                        <DataGrid x:Name="Logs" Grid.Row="1" AutomationProperties.Name="群聊收发日志"
+                                  AutoGenerateColumns="False" CanUserAddRows="False" CanUserDeleteRows="False"
+                                  CanUserReorderColumns="False" CanUserResizeColumns="False" CanUserResizeRows="False"
+                                  CanUserSortColumns="False" IsReadOnly="True" HeadersVisibility="Column"
+                                  GridLinesVisibility="Horizontal" HorizontalGridLinesBrush="{StaticResource Line}"
+                                  ColumnHeaderStyle="{StaticResource GridHeader}" CellStyle="{StaticResource GridCell}"
+                                  RowHeight="34" FontSize="13" RowBackground="{StaticResource White}"
+                                  AlternatingRowBackground="#FBFCFE" Background="{StaticResource White}" BorderThickness="0"
+                                  ScrollViewer.HorizontalScrollBarVisibility="Disabled" ScrollViewer.VerticalScrollBarVisibility="Auto"
+                                  SelectionMode="Single" SelectionUnit="FullRow">
+                            <DataGrid.RowStyle>
+                                <Style TargetType="DataGridRow">
+                                    <Style.Triggers>
+                                        <Trigger Property="IsMouseOver" Value="True">
+                                            <Setter Property="Background" Value="{StaticResource Workspace}"/>
+                                        </Trigger>
+                                        <Trigger Property="IsSelected" Value="True">
+                                            <Setter Property="Background" Value="{StaticResource BlueTint}"/>
+                                        </Trigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </DataGrid.RowStyle>
+                            <DataGrid.Columns>
+                                <DataGridTextColumn Header="时间" Width="83" Binding="{Binding Time, StringFormat=HH:mm:ss}"
+                                                    ElementStyle="{StaticResource GridText}"/>
+                                <DataGridTextColumn Header="群聊" Width="85" Binding="{Binding Group}"
+                                                    ElementStyle="{StaticResource GridText}"/>
+                                <DataGridTemplateColumn Header="方向" Width="61">
+                                    <DataGridTemplateColumn.CellTemplate>
+                                        <DataTemplate>
+                                            <TextBlock Text="{Binding DirectionLabel}">
+                                                <TextBlock.Style>
+                                                    <Style TargetType="TextBlock" BasedOn="{StaticResource GridText}">
+                                                        <Setter Property="Foreground" Value="{StaticResource Blue}"/>
+                                                        <Style.Triggers>
+                                                            <DataTrigger Binding="{Binding DirectionLabel}" Value="收到">
+                                                                <Setter Property="Foreground" Value="{StaticResource Green}"/>
+                                                            </DataTrigger>
+                                                        </Style.Triggers>
+                                                    </Style>
+                                                </TextBlock.Style>
+                                            </TextBlock>
+                                        </DataTemplate>
+                                    </DataGridTemplateColumn.CellTemplate>
+                                </DataGridTemplateColumn>
+                                <DataGridTextColumn Header="消息内容" Width="*" MinWidth="130" Binding="{Binding Summary}"
+                                                    ElementStyle="{StaticResource GridText}"/>
+                                <DataGridTemplateColumn Header="状态" Width="95">
+                                    <DataGridTemplateColumn.CellTemplate>
+                                        <DataTemplate>
+                                            <Border HorizontalAlignment="Left" VerticalAlignment="Center" Margin="11,0,0,0"
+                                                    Padding="8,3" CornerRadius="6">
+                                                <Border.Style>
+                                                    <Style TargetType="Border">
+                                                        <Setter Property="Background" Value="{StaticResource GreenTint}"/>
+                                                        <Setter Property="TextElement.Foreground" Value="{StaticResource Green}"/>
+                                                        <Style.Triggers>
+                                                            <DataTrigger Binding="{Binding Pending}" Value="True">
+                                                                <Setter Property="Background" Value="{StaticResource AmberTint}"/>
+                                                                <Setter Property="TextElement.Foreground" Value="{StaticResource Amber}"/>
+                                                            </DataTrigger>
+                                                        </Style.Triggers>
+                                                    </Style>
+                                                </Border.Style>
+                                                <TextBlock Text="{Binding Status}" FontSize="12"/>
+                                            </Border>
+                                        </DataTemplate>
+                                    </DataGridTemplateColumn.CellTemplate>
+                                </DataGridTemplateColumn>
+                                <DataGridTemplateColumn Header="操作" Width="68">
+                                    <DataGridTemplateColumn.CellTemplate>
+                                        <DataTemplate>
+                                            <Button Style="{StaticResource TextButton}" Content="明细" Click="OpenDetails"
+                                                    HorizontalAlignment="Left" Margin="5,0,0,0" AutomationProperties.Name="查看消息明细"/>
+                                        </DataTemplate>
+                                    </DataGridTemplateColumn.CellTemplate>
+                                </DataGridTemplateColumn>
+                            </DataGrid.Columns>
+                        </DataGrid>
+
+                        <TextBlock x:Name="EmptyLog" Grid.Row="1" Text="没有符合筛选条件的消息。"
+                                   Foreground="{StaticResource Muted}" VerticalAlignment="Center" HorizontalAlignment="Center"
+                                   Visibility="Collapsed"/>
+                        <Border Grid.Row="2" BorderBrush="{StaticResource Line}" BorderThickness="0,1,0,0" Padding="14,9">
+                            <DockPanel>
+                                <TextBlock x:Name="MatchCount" DockPanel.Dock="Right" Foreground="{StaticResource Muted}"
+                                           FontSize="12" VerticalAlignment="Center"/>
+                                <TextBlock x:Name="Activity" Foreground="{StaticResource Muted}" FontSize="12"
+                                           VerticalAlignment="Center" TextTrimming="CharacterEllipsis" Margin="0,0,12,0"
+                                           AutomationProperties.LiveSetting="Polite"/>
+                            </DockPanel>
+                        </Border>
+                    </Grid>
+                </Border>
+            </Grid>
+        </Grid>
+    </Grid>
+</UserControl>

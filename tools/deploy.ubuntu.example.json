@@ -1,0 +1,16 @@
+{
+  "ledger_domain": "ledger.example.com",
+  "worker_domain": "worker.example.com",
+  "robot_account": "wxid_replace_me",
+  "groups": [
+    {
+      "name": "测试群",
+      "wechat_id": "replace-me@chatroom",
+      "region": "Macau",
+      "query_user": "",
+      "rate_agent": ""
+    }
+  ],
+  "desktop_username": "sixcount-client",
+  "release_public_key": null
+}

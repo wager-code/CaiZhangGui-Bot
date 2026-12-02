@@ -4,7 +4,7 @@ import re
 import unicodedata
 
 from engine import RuleError, dec, fmt
-from input_compat import AMT, region_prefix
+from input_compat import AMT, AMOUNT_UNITS, ZOD, region_prefix
 
 STANDARD_ODDS = ("46", "47")
 RATE_TABLE = {
@@ -39,6 +39,11 @@ ORDER_ALIASES = {"单平码": "平码", "六肖中": "六肖", "一尾": "平尾
                  "零尾": "平特0尾", "家野": "家禽野兽", "平特肖": "平特"}
 ORDER_ALIAS = re.compile(r"(^|[、,;。\s])(" + "|".join(ORDER_ALIASES) + r")[\s:：]*")
 NUMBER_WITH_UNIT = re.compile(rf"(0?[1-9]|[1-4][0-9])\s*号\s*({AMT})\s*([元圆米块斤])\s*[。.]?")
+STANDARD_NUMBER = r"(?:0?[1-9]|[1-4][0-9])"
+STANDARD_LINE = re.compile(rf"{STANDARD_NUMBER}(?:[ .、\t]+{STANDARD_NUMBER})*\s*各\s*{AMT}\s*{AMOUNT_UNITS}")
+PACKED_EACH_NUMBER = re.compile(rf"(?:^|(?<=[\s,、;。·:倍]))包\s*([{ZOD}])\s*各数(?=\s*{AMT})")
+SLASH_SINGLE = re.compile(rf"({STANDARD_NUMBER})\s*\.?\s*/\s*({AMT})\s*({AMOUNT_UNITS})")
+SLASH_GROUP = re.compile(rf"({STANDARD_NUMBER}(?:\s*/\s*{STANDARD_NUMBER})+)\s*各\s*({AMT})\s*({AMOUNT_UNITS})")
 
 
 def rate_rows(config):
@@ -77,20 +82,57 @@ def validate_order_plays(items):
         raise RuleError("特码赔率只能是 46 或 47")
 
 
+def _confirmed_slash_clauses(text):
+    if "/" not in text or "," not in text:
+        return text
+    clauses = [clause.strip() for clause in text.split(",")]
+    groups = [SLASH_GROUP.fullmatch(clause) for clause in clauses]
+    singles = [SLASH_SINGLE.fullmatch(clause) for clause in clauses]
+    if not (any(groups) and any(singles) and all(group or single for group, single in zip(groups, singles))):
+        return text
+    result = []
+    for group, single in zip(groups, singles):
+        match = group or single
+        numbers = " ".join(match[1].split("/")) if group else match[1]
+        result.append(f"{numbers}各{match[2]}{match[3]}")
+    return ", ".join(result)
+
+
+def _prepare_odds_header(lines):
+    if len(lines) < 2:
+        return lines
+    header = unicodedata.normalize("NFKC", lines[0].strip())
+    note = RATE_PREFIX.fullmatch(header)
+    if note is None:
+        return lines
+    if len(lines) == 2:
+        return [header + " " + lines[1].lstrip()]
+    region, first = region_prefix(unicodedata.normalize("NFKC", lines[1].strip()))
+    orders = [first, *(unicodedata.normalize("NFKC", line.strip()) for line in lines[2:])]
+    if region and all(STANDARD_LINE.fullmatch(order) for order in orders):
+        return [REGION_LABELS[region], *(f"{note[1]}倍 {order}" for order in orders)]
+    return lines
+
+
 def prepare_order_text(raw):
     """Preserve message boundaries and move explicit regional price notes into parser order."""
     lines = raw.splitlines()
-    if len(lines) == 2 and RATE_PREFIX.fullmatch(unicodedata.normalize("NFKC", lines[0].strip())):
-        lines = [lines[0].strip() + " " + lines[1].lstrip()]
+    if len(lines) > 1 and lines[0].strip() == "噢":
+        lines = lines[1:]
+    lines = _prepare_odds_header(lines)
     result = []
     for line in lines:
         text = line.strip()
         normalized = unicodedata.normalize("NFKC", text)
+        packed = PACKED_EACH_NUMBER.sub(r"\1各数", normalized)
+        clauses = _confirmed_slash_clauses(packed)
+        if clauses != normalized:
+            text = normalized = clauses
         note = RATE_PREFIX.match(normalized)
         if note:
             region, body = region_prefix(normalized[note.end():])
             if region and body:
-                body = body.removeprefix("特·").lstrip()
+                body = body.removeprefix("特码·").removeprefix("特·").lstrip()
                 text = f"{REGION_LABELS[region]} {note[1]}倍 {body}"
         if single := NUMBER_WITH_UNIT.fullmatch(normalized):
             text = f"{single[1]}={single[2]}{single[3]}"

@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>SixCount · 微信统计工作台</title>
+  <title>六叔统计机器人 · 微信统计工作台</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 40 40'%3E%3Crect width='40' height='40' rx='10' fill='%23294b3b'/%3E%3Cpath d='M12 16l8-5 8 5v8l-8 5-8-5zM12 16l8 5 8-5m-8 5v8' fill='none' stroke='white' stroke-linejoin='round' stroke-width='1.8'/%3E%3C/svg%3E">
   <link rel="stylesheet" href="/dashboard.css">
   <script defer src="/dashboard.js"></script>
@@ -25,22 +25,26 @@
   </svg>
   <a class="skip-link" href="#main-content">跳到工作区</a>
   <aside class="rail">
-    <a class="brand" href="/" aria-label="SixCount 首页">
+    <a class="brand" href="/" aria-label="六叔统计机器人首页">
       <span class="brand-symbol" aria-hidden="true"><svg viewBox="0 0 32 32"><path d="M9 12.5 16 8l7 4.5V20L16 24l-7-4z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/><path d="m9.5 12.7 6.5 4 6.5-4M16 16.7v6.5" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/><circle cx="16" cy="8" r="1.7" fill="currentColor"/></svg></span>
-      <span>SixCount<small>微信统计工作台</small></span>
+      <span>六叔统计机器人<small>微信统计工作台</small></span>
     </a>
     <nav aria-label="工作台">
       <div class="nav-group">
         <span class="nav-label">账务</span>
         <button data-tab="overview" type="button" aria-current="page"><svg class="icon" aria-hidden="true"><use href="#icon-overview"/></svg>期次总览</button>
+        <button data-tab="draws" type="button"><svg class="icon" aria-hidden="true"><use href="#icon-squares"/></svg>开奖管理</button>
         <button data-tab="order-search" type="button"><svg class="icon" aria-hidden="true"><use href="#icon-search"/></svg>查单</button>
         <button data-tab="review" type="button"><svg class="icon" aria-hidden="true"><use href="#icon-review"/></svg>待核对 <span id="review-count" class="count"></span></button>
       </div>
       <div class="nav-group">
         <span class="nav-label">系统</span>
         <button data-tab="chats" type="button"><svg class="icon" aria-hidden="true"><use href="#icon-chat"/></svg>会话名单</button>
+        <button data-tab="customers" type="button"><svg class="icon" aria-hidden="true"><use href="#icon-list"/></svg>客户账号</button>
         <button data-tab="connections" type="button"><svg class="icon" aria-hidden="true"><use href="#icon-runtime"/></svg>运行与回执</button>
+        <button data-tab="message-log" type="button"><svg class="icon" aria-hidden="true"><use href="#icon-list"/></svg>消息日志</button>
         <button data-tab="rates" type="button"><svg class="icon" aria-hidden="true"><use href="#icon-rates"/></svg>赔率与映射</button>
+        <button data-tab="releases" id="releases-tab" type="button" hidden><svg class="icon" aria-hidden="true"><use href="#icon-runtime"/></svg>版本更新</button>
       </div>
     </nav>
     <div class="rail-foot"><span class="local-dot" aria-hidden="true"></span><span>本机账本</span></div>
@@ -101,6 +105,42 @@
         </section>
       </div>
     </section>
+    <section id="releases" hidden aria-label="版本更新">
+      <p id="release-status" class="notice" role="status" hidden></p>
+      <article class="panel">
+        <header class="panel-head"><div><h2>服务器程序</h2><p id="server-release-version"></p></div></header>
+        <form class="panel-head" id="server-release-upload">
+          <label>服务器签名包 <input type="file" name="package" accept=".zip" required></label>
+          <div class="actions"><button type="submit">上传并校验</button><button class="primary" id="server-release-apply" type="button" disabled>更新服务器</button></div>
+        </form>
+      </article>
+      <article class="panel">
+        <header class="panel-head"><div><h2>Windows 客户端</h2><p id="windows-release-version"></p></div></header>
+        <form class="panel-head" id="windows-release-upload">
+          <label>Windows 签名包 <input type="file" name="package" accept=".zip" required></label>
+          <div class="actions"><button type="submit">上传并校验</button><button class="primary" id="windows-release-apply" type="button" disabled>发布客户端新版</button></div>
+        </form>
+      </article>
+    </section>
+    <section id="draws" hidden aria-label="开奖管理">
+      <div class="panel">
+        <header class="panel-head">
+          <div><h2>各期开奖</h2><p>采集或录入后核对七个号码，确认保存才截止该期并计算结算。</p></div>
+          <button type="button" data-action="draw-refresh">刷新</button>
+        </header>
+        <form id="draw-filters" class="connections-filters draw-filters">
+          <label>地区<select name="region"><option value="">全部地区</option><option value="Macau">新澳</option><option value="OldMacau">老澳</option><option value="HK">香港</option></select></label>
+          <label>期号<input name="issue" type="search" maxlength="48" placeholder="输入完整或部分期号"></label>
+          <button type="submit" class="primary">筛选</button>
+        </form>
+        <p id="draw-list-status" class="notice" role="status" hidden></p>
+        <div id="draw-results"></div>
+        <div id="draw-pages" class="workspace-pages" hidden>
+          <button type="button" data-action="draw-latest" hidden>返回较新期号</button>
+          <button type="button" data-action="draw-older" hidden>更早期号</button>
+        </div>
+      </div>
+    </section>
     <section id="order-search" hidden aria-label="查单">
       <section class="panel" aria-labelledby="order-search-title">
         <header class="panel-head"><h2 id="order-search-title">订单记录</h2></header>
@@ -136,8 +176,34 @@
         </div>
       </section>
     </section>
+    <section id="message-log" hidden aria-label="消息日志">
+      <section class="panel" aria-labelledby="message-log-title">
+        <header class="panel-head"><h2 id="message-log-title">微信收发记录</h2></header>
+        <form id="message-log-filters" class="workspace-filters">
+          <label>会话<select name="chat"><option value="">全部会话</option></select></label>
+          <label>方向<select name="direction"><option value="all">收发全部</option><option value="received">接收</option><option value="sent">发送</option></select></label>
+          <button class="primary" type="submit">筛选</button>
+        </form>
+        <div id="message-log-results"></div>
+        <div class="workspace-pages" id="message-log-pages" hidden>
+          <button class="quiet" type="button" data-workspace="message-log" data-page="first">回到最新</button>
+          <button type="button" data-workspace="message-log" data-page="older">更早记录</button>
+        </div>
+      </section>
+    </section>
     <section id="review" hidden aria-label="待核对"><div class="panel"><header class="panel-head"><div><h2>待核对消息</h2><p>原文保留，确认通过后才会写入原账期。</p></div><button type="button" data-action="import">导入聊天或附件</button></header><div id="pending"></div></div></section>
     <section id="chats" hidden aria-label="会话名单"><div class="panel"><header class="panel-head"><div><h2>已配置会话</h2><p>微信连接器只处理启用且绑定了微信标识的会话。</p></div><div class="actions"><button type="button" data-action="portal-accounts">手机查账账号</button><button type="button" class="primary" data-action="chat">添加会话</button></div></header><div id="chat-list"></div></div></section>
+    <section id="customers" hidden aria-label="客户账号">
+      <div class="panel">
+        <header class="panel-head">
+          <div><h2>查账客户</h2><p>客户可查看名下各群的账单。微信群改名后继续按群 ID 授权。</p></div>
+          <div class="actions"><button type="button" data-action="customer-refresh">刷新</button><button type="button" class="primary" data-action="customer-new" disabled>开通客户</button></div>
+        </header>
+        <div class="customer-filter"><label>查找客户<input id="customer-search" type="search" placeholder="姓名、登录账号或微信群 ID"></label></div>
+        <p id="customer-status" class="notice" role="status" hidden></p>
+        <div id="customer-list"></div>
+      </div>
+    </section>
     <section id="rates" hidden aria-label="赔率与映射"><div class="panel"><header class="panel-head"><div><h2>新入账默认参数</h2><p id="rate-source"></p></div></header><form id="rates-form"><div class="rate-toolbar"><label>生肖顺序（01号起）<input name="cycle" maxlength="12" required></label><button type="submit" class="primary">保存默认参数</button></div><div id="rate-list"></div></form></div></section>
     </div>
   </main>
@@ -156,6 +222,24 @@
     </form>
     <p id="chat-rates-status" class="chat-rates-status" role="status"></p>
     <div id="chat-rates-list"></div>
+  </dialog>
+  <dialog class="chat-rates-dialog" id="chat-alias-dialog" aria-labelledby="chat-alias-title">
+    <header class="dialog-head">
+      <div><h2 id="chat-alias-title">群指令</h2><p>发送完整别名即可触发对应原指令，权限沿用原指令。</p></div>
+      <form method="dialog"><button type="submit">关闭</button></form>
+    </header>
+    <div class="draw-dialog-body">
+      <div id="chat-alias-list"></div>
+      <form class="draw-manual-fields" id="chat-alias-form">
+        <label>关键词别名<input name="alias" maxlength="24" required></label>
+        <label>原指令<select name="command" required></select></label>
+        <div class="actions">
+          <button id="chat-alias-submit" type="submit" class="primary">新增别名</button>
+          <button id="chat-alias-reset" type="button" hidden>取消修改</button>
+        </div>
+      </form>
+      <p id="chat-alias-status" class="notice" role="status" hidden></p>
+    </div>
   </dialog>
   <dialog class="scenario-dialog" id="scenario-dialog" aria-labelledby="scenario-title">
     <form method="dialog" class="dialog-head">
@@ -212,5 +296,54 @@
       <div id="portal-account-list"></div>
     </div>
   </dialog>
+  <dialog id="customer-dialog" class="transfer-dialog customer-dialog" aria-labelledby="customer-dialog-title">
+    <form id="customer-form">
+      <header class="dialog-head"><h2 id="customer-dialog-title"></h2><button type="button" id="customer-close" class="quiet">关闭</button></header>
+      <div class="transfer-content customer-dialog-body">
+        <div class="transfer-fields" id="customer-identity-fields">
+          <label>客户名称<input name="name" maxlength="100"></label>
+          <label id="customer-username-field">登录账号<input name="username" maxlength="64" autocomplete="off" spellcheck="false" autocapitalize="none" aria-describedby="customer-username-help"><small id="customer-username-help">英文字母、数字、点、下划线或短横线</small></label>
+        </div>
+        <div class="transfer-fields" id="customer-password-fields">
+          <label>密码<input name="password" type="password" minlength="10" maxlength="128" autocomplete="new-password" aria-describedby="customer-password-help"><small id="customer-password-help">至少 10 个字符</small></label>
+          <label>确认密码<input name="confirm" type="password" minlength="10" maxlength="128" autocomplete="new-password"></label>
+        </div>
+        <label id="customer-group-field">查找微信群<input id="customer-group-search" type="search" placeholder="群名称或微信群 ID"></label>
+        <div id="customer-group-options" class="customer-group-options" role="group" aria-label="授权微信群"></div>
+        <p id="customer-group-hint" class="muted">群换给其他客户后，新客户只可查看换绑后入库的记录。</p>
+        <p id="customer-form-notice" class="notice" role="alert" hidden></p>
+      </div>
+      <footer class="customer-dialog-actions">
+        <output id="customer-group-count" aria-live="polite"></output>
+        <button type="submit" class="primary" id="customer-submit">保存</button>
+      </footer>
+    </form>
+  </dialog>
+  <dialog id="draw-dialog" class="draw-dialog" aria-labelledby="draw-dialog-title">
+    <form id="draw-review-form">
+      <header class="dialog-head"><h2 id="draw-dialog-title"></h2><button type="button" id="draw-close" class="quiet">关闭</button></header>
+      <div class="draw-dialog-body">
+        <p id="draw-period-name"></p>
+        <div id="draw-manual-fields" class="draw-manual-fields" hidden>
+          <label>开奖日期<input name="date" type="date" required></label>
+          <label>七个号码<input name="numbers" maxlength="40" inputmode="text" aria-describedby="draw-numbers-help" required></label>
+          <p id="draw-numbers-help" class="muted">用空格或逗号分开。前六个是平码，第七个是特码。</p>
+        </div>
+        <div id="draw-review-fields" hidden>
+          <h3 id="draw-number-heading" tabindex="-1">核对号码</h3>
+          <div id="draw-number-list" class="draw-number-list"></div>
+          <p id="draw-review-source" class="muted"></p>
+          <p id="draw-save-impact">确认后截止该期收录，账单和报表将使用这些号码计算。已保存结果不能在此覆盖。</p>
+        </div>
+        <p id="draw-dialog-status" class="notice" role="status" hidden></p>
+      </div>
+      <footer class="draw-dialog-actions">
+        <button type="button" id="draw-edit" hidden>返回修改</button>
+        <button type="button" id="draw-cancel">取消</button>
+        <button type="submit" class="primary" id="draw-submit"></button>
+      </footer>
+    </form>
+  </dialog>
+  <script src="/releases.js" defer></script>
 </body>
 </html>

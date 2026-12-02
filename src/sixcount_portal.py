@@ -7,6 +7,7 @@ import secrets
 from dataclasses import dataclass
 
 from engine import RuleError, dec, fmt, settle
+from sixcount_customers import BOUND_GROUPS, CustomerGrant, CustomerSessionChanged, active_customer
 from sixcount_ledger import REGIONS, _number_risk, label, now
 
 
@@ -25,7 +26,7 @@ class Grant:
     subject: str | None
 
     def profile(self):
-        return {"name": self.name, "role": self.role, "role_name": ROLES[self.role]}
+        return {"id": str(self.id), "name": self.name, "role": self.role, "role_name": ROLES[self.role]}
 
 
 class AccessAccounts:
@@ -173,9 +174,46 @@ def _order_view(entries, numbers, include_risk, query, before):
     }
 
 
-def account_workspace(ledger, grant, period_id=None, query="", before=None):
+def _customer_workspace(db, grant, period_id, query, before, chat):
+    if not active_customer(db, grant.account, grant.revision):
+        raise CustomerSessionChanged("账号权限已变更，请重新登录")
+    groups = [dict(row) for row in db.execute(
+        f"SELECT c.id, c.name {BOUND_GROUPS} ORDER BY c.name, c.id", (grant.account,))]
+    if chat is not None and all(group["id"] != chat for group in groups):
+        raise RuleError("当前账号找不到该群")
+    scope = """
+        FROM entry e JOIN message m ON m.id=e.message_id JOIN chat c ON c.id=m.chat_id
+        JOIN portal_customer_group g ON g.chat_id=c.id AND g.wechat_id=c.wechat_id
+        WHERE g.customer_id=? AND g.active=1 AND c.kind='group'
+        AND m.id>g.after_message AND (? IS NULL OR c.id=?)
+    """
+    params = grant.account, chat, chat
+    periods = db.execute(f"""
+        SELECT p.id, p.region, p.issue, p.open, d.numbers FROM period p LEFT JOIN draw d ON d.period_id=p.id
+        WHERE EXISTS (SELECT 1 {scope} AND e.period_id=p.id) ORDER BY p.open DESC, p.id DESC
+    """, (grant.account, None, None)).fetchall()
+    period = _scope(periods, period_id)
+    result = {"profile": grant.profile(), "groups": groups, "group": chat,
+              "periods": [_period_label(row) for row in periods],
+              "period": _period_label(period) if period else None, "workspace": None}
+    if period is not None:
+        rows = db.execute(f"""
+            SELECT e.id, m.id AS message_id, e.amount, e.items, e.config, m.chat_id, c.name AS chat,
+                   m.sender_key, m.sender, m.body, m.corrected, m.status, m.received_at
+            {scope} AND e.period_id=? ORDER BY e.id DESC
+        """, (*params, period["id"])).fetchall()
+        numbers = json.loads(period["numbers"]) if period["numbers"] is not None else None
+        result["workspace"] = _order_view(rows, numbers, False, query, before)
+    return result
+
+
+def account_workspace(ledger, grant, period_id=None, query="", before=None, *, chat=None):
     query = label(query, "查询内容", 100, optional=True)
     with ledger.connect() as db:
+        if isinstance(grant, CustomerGrant):
+            return _customer_workspace(db, grant, period_id, query, before, chat)
+        if chat is not None:
+            raise RuleError("当前账号不支持选择群")
         allowed = _periods(db, grant)
         period = _scope(allowed, period_id)
         result = {"profile": grant.profile(), "periods": [_period_label(row) for row in allowed],

@@ -22,11 +22,12 @@ def load_sdk():
 
 
 class BackgroundChat:
-    def __init__(self, sdk, db, account_id, process, data_root):
+    def __init__(self, sdk, db, account_id, process, data_root, *, process_lookup=None):
         self.sdk = sdk
         self.db = db
         self.account_id = account_id
         self.process = process
+        self.process_lookup = process_lookup or wechat_process
         self.client = sdk.Client(data_root=data_root)
         self.session = None
         self.retry_at = 0
@@ -40,7 +41,7 @@ class BackgroundChat:
         return self._status
 
     def current(self):
-        if wechat_process() != self.process or time.monotonic() < self.retry_at:
+        if self.process_lookup() != self.process or time.monotonic() < self.retry_at:
             return None
         if self.session is not None:
             if self.session.status().state == "connected":
@@ -57,7 +58,7 @@ class BackgroundChat:
                     or build.version != WECHAT_VERSION or (build.sha256 or "").lower() != WECHAT_CORE_HASH):
                 self._status = "后台发版本不符"
                 return None
-            if wechat_process() != self.process:
+            if self.process_lookup() != self.process:
                 return None
             self.session = self.client.session(pid=target.pid, account_id=self.account_id)
             self.session.connect(timeout=15, allow_unverified=False, receive=False)
@@ -81,7 +82,7 @@ class BackgroundChat:
 
     def send(self, session, job, *, text=None, image=None):
         if (session is not self.session or job["account_id"] != self.account_id
-                or wechat_process() != self.process or session.status().state != "connected"):
+                or self.process_lookup() != self.process or session.status().state != "connected"):
             return None
         chat = job["wechat_id"]
 
@@ -91,7 +92,7 @@ class BackgroundChat:
             # Failure before submission can safely leave the job in the queue.
             logging.warning("暂时无法读取微信发送基线：%s", type(exc).__name__)
             return None
-        if wechat_process() != self.process:
+        if self.process_lookup() != self.process:
             return None
         if text is not None:
             self.pending_text.pop((chat, text), None)
@@ -101,7 +102,7 @@ class BackgroundChat:
             logging.warning("微信发送结果待核对：%s", getattr(result.state, "value", result.state))
             return False
         deadline = time.monotonic() + 8
-        while time.monotonic() < deadline and wechat_process() == self.process:
+        while time.monotonic() < deadline and self.process_lookup() == self.process:
             if self.confirmed(chat, text, before, result.native_message_id):
                 return True
             time.sleep(0.25)
